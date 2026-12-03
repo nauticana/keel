@@ -205,6 +205,10 @@ url, _ := rec.MediaURL(ctx, s.ID, 7, media.ID, 300)       // participants only, 
 invite, _, _ := rec.Invite(ctx, s.ID, 9, 10*time.Minute)  // a participant shares a join token (e.g. QR)
 _, _ = rec.JoinWithConsent(ctx, invite, 12, "guest", user.ConsentRequest{PolicyType: "video", PolicyVersion: "2026-09"})
 _, _ = rec.Reopen(ctx, s.ID, 9)                          // S or D → W; everyone consents again, media kept
+
+mediaID, upload, _ := rec.BeginAttach(ctx, s.ID, 9, "dashcam.mp4", "video/mp4", size) // a file filmed outside the app
+// the client PUTs the file to upload.URL with upload.Headers
+media, _ = rec.CompleteAttach(ctx, s.ID, 9, mediaID)     // checks the object; session → ready
 ```
 
 | State | Meaning |
@@ -223,6 +227,8 @@ _, _ = rec.Reopen(ctx, s.ID, 9)                          // S or D → W; everyo
 - Uploads require an allowed content type and size limit, use a session-prefixed object key, and may retry a failed media row by the same key.
 - `Invite` mints a reusable, expiring join token (hash stored in `recording_invite`); `InviteSession` previews it. `JoinWithConsent` adds the joiner and records its consent under the same session lock, while the session is `W`, `A` or `R`.
 - `Reopen` starts a new `attempt`; `EventRef(sessionID, attempt)` scopes consent to it, so earlier decisions no longer authorize `Start`.
+- `BeginAttach` adds a whole file recorded outside the capture flow while the session is `A`, `S` or `D` and every participant's consent for the current attempt is affirmative. It needs `MaxAttachBytes` (zero disables attaching), reserves a pending media row under `attach/<mediaID>-<file name>` and returns a direct upload URL valid for `AttachURLTTL` (default 15 minutes). `CompleteAttach` rechecks the state and consent, compares the stored object with the declared size and content type, and marks the media ready and the session `D`; a missing object leaves it pending (`ErrMediaNotReady`), a mismatch deletes it and fails the row (`ErrMediaMismatch`). The upload URL is create-only, so it cannot replace the object after completion. A session may hold several attachments, at most `MaxPendingAttach` (default 8) unfinished at once (`ErrAttachPending`); retention and holds apply as to captured media.
+- `Reopen` fails attachments still pending, so a new attempt never completes one begun under the old consent.
 - `Service.ObjectKey` overrides the `recording/<sessionID>/<key>` layout (e.g. by `Session.CreatedAt`); it must be deterministic, unique per (session, key) and stay under `recording/`.
 - `ListMedia` and `PrivilegedMediaURL` skip the participant check for a caller the application has already authorized.
 - `RetentionSweeper{DB, Storage, Retention, Hold}.Sweep` deletes ready objects older than `Retention` and marks them `R` purged; `Hold` exempts a session. `MediaURL` on purged media returns `ErrMediaPurged`.

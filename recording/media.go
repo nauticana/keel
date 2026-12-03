@@ -1,9 +1,11 @@
 package recording
 
 import (
+	"context"
 	"time"
 
 	"github.com/nauticana/keel/common"
+	"github.com/nauticana/keel/port"
 )
 
 const (
@@ -22,6 +24,20 @@ type Media struct {
 	SizeBytes   int64
 	Status      string
 	CompletedAt time.Time // zero until the object is stored
+}
+
+// maxAttachName bounds the client file name kept in an attachment's object key.
+const maxAttachName = 100
+
+func loadMedia(ctx context.Context, qs port.QueryService, query string, args ...any) (*Media, error) {
+	res, err := qs.Query(ctx, query, args...)
+	if err != nil {
+		return nil, err
+	}
+	if len(res.Rows) == 0 {
+		return nil, ErrMediaNotFound
+	}
+	return mediaFromRow(res.Rows[0]), nil
 }
 
 func mediaFromRow(row []any) *Media {

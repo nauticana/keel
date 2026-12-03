@@ -281,12 +281,27 @@ func (s *StorageAzure) blobURL(key string) string {
 	return fmt.Sprintf("%s/%s/%s", strings.TrimRight(s.url, "/"), url.PathEscape(s.name), escapeKeyPath(key))
 }
 
-// GetSignedURL starts the SAS storage_clock_skew in the past, so a server clock
-// behind ours still accepts it.
 func (s *StorageAzure) GetSignedURL(ctx context.Context, key string, expirySeconds int) (string, error) {
+	url, _, err := s.sign(ctx, key, sas.BlobPermissions{Read: true}, expirySeconds)
+	return url, err
+}
+
+// GetSignedUploadURL grants creation of the one blob. A SAS cannot pin the
+// content type; StatObject shows what the client sent.
+func (s *StorageAzure) GetSignedUploadURL(ctx context.Context, key, contentType string, expirySeconds int) (*SignedUpload, error) {
+	url, expiresAt, err := s.sign(ctx, key, sas.BlobPermissions{Create: true}, expirySeconds)
+	if err != nil {
+		return nil, err
+	}
+	return &SignedUpload{URL: url, Headers: map[string]string{"Content-Type": contentType, "If-None-Match": "*", "x-ms-blob-type": "BlockBlob"}, ExpiresAt: expiresAt}, nil
+}
+
+// sign starts the SAS storage_clock_skew in the past, so a server clock behind
+// ours still accepts it.
+func (s *StorageAzure) sign(ctx context.Context, key string, permissions sas.BlobPermissions, expirySeconds int) (string, time.Time, error) {
 	validity, err := signedURLExpiry(expirySeconds)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
 	now := time.Now().UTC()
 	start, expiry := now.Add(-config.Config().StorageClockSkew), now.Add(validity)
@@ -297,7 +312,7 @@ func (s *StorageAzure) GetSignedURL(ctx context.Context, key string, expirySecon
 		Protocol:      sas.ProtocolHTTPS,
 		StartTime:     start,
 		ExpiryTime:    expiry,
-		Permissions:   (&sas.BlobPermissions{Read: true}).String(),
+		Permissions:   permissions.String(),
 		ContainerName: s.name,
 		BlobName:      key,
 	}
@@ -311,14 +326,29 @@ func (s *StorageAzure) GetSignedURL(ctx context.Context, key string, expirySecon
 			Expiry: new(expiry.Format(sas.TimeFormat)),
 		}, nil)
 		if err != nil {
-			return "", fmt.Errorf("azure: failed to get delegation credential for %s: %w", key, err)
+			return "", time.Time{}, fmt.Errorf("azure: failed to get delegation credential for %s: %w", key, err)
 		}
 		query, err = values.SignWithUserDelegation(udc)
 	}
 	if err != nil {
-		return "", fmt.Errorf("azure: failed to sign URL for %s: %w", key, err)
+		return "", time.Time{}, fmt.Errorf("azure: failed to sign URL for %s: %w", key, err)
 	}
-	return s.blobURL(key) + "?" + query.Encode(), nil
+	return s.blobURL(key) + "?" + query.Encode(), expiry, nil
+}
+
+func (s *StorageAzure) StatObject(ctx context.Context, key string) (*ObjectInfo, error) {
+	props, err := s.container.NewBlobClient(key).GetProperties(ctx, nil)
+	if err != nil {
+		return nil, azureErr("stat", key, err)
+	}
+	info := &ObjectInfo{}
+	if props.ContentLength != nil {
+		info.Size = *props.ContentLength
+	}
+	if props.ContentType != nil {
+		info.ContentType = *props.ContentType
+	}
+	return info, nil
 }
 
 var _ ObjectStorage = (*StorageAzure)(nil)

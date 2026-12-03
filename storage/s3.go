@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/url"
 	"strings"
+	"time"
 
 	"github.com/nauticana/keel/secret"
 
@@ -286,6 +287,29 @@ func (s *StorageS3) GetSignedURL(ctx context.Context, key string, expirySeconds 
 		return "", s3Err("sign URL", key, err)
 	}
 	return result.URL, nil
+}
+
+// GetSignedUploadURL signs the content type and If-None-Match, so S3 refuses
+// a PUT that omits either or targets an existing object.
+func (s *StorageS3) GetSignedUploadURL(ctx context.Context, key, contentType string, expirySeconds int) (*SignedUpload, error) {
+	expiry, err := signedURLExpiry(expirySeconds)
+	if err != nil {
+		return nil, err
+	}
+	expiresAt := time.Now().Add(expiry)
+	result, err := s.presignClient.PresignPutObject(ctx, &s3.PutObjectInput{Bucket: &s.bucket, Key: &key, ContentType: &contentType, IfNoneMatch: aws.String("*")}, s3.WithPresignExpires(expiry))
+	if err != nil {
+		return nil, s3Err("sign upload URL", key, err)
+	}
+	return &SignedUpload{URL: result.URL, Headers: map[string]string{"Content-Type": contentType, "If-None-Match": "*"}, ExpiresAt: expiresAt}, nil
+}
+
+func (s *StorageS3) StatObject(ctx context.Context, key string) (*ObjectInfo, error) {
+	head, err := s.client.HeadObject(ctx, &s3.HeadObjectInput{Bucket: &s.bucket, Key: &key})
+	if err != nil {
+		return nil, s3Err("stat", key, err)
+	}
+	return &ObjectInfo{Size: aws.ToInt64(head.ContentLength), ContentType: aws.ToString(head.ContentType)}, nil
 }
 
 func escapeKeyPath(key string) string {

@@ -343,6 +343,23 @@ func (s *StorageFile) GetSignedURL(_ context.Context, key string, _ int) (string
 }
 
 // PublicURL is always "": the key names a folder, not a servable file.
+func (s *StorageFile) GetSignedUploadURL(_ context.Context, key, _ string, _ int) (*SignedUpload, error) {
+	return nil, fmt.Errorf("file: sign upload URL for %s: %w", key, ErrUnsupported)
+}
+
+// StatObject reports the size only; content types are not persisted.
+func (s *StorageFile) StatObject(_ context.Context, key string) (*ObjectInfo, error) {
+	folder, err := s.folder(key)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(filepath.Join(folder, fileData))
+	if err != nil {
+		return nil, fileErr("stat", key, err)
+	}
+	return &ObjectInfo{Size: info.Size()}, nil
+}
+
 func (s *StorageFile) PublicURL(string) string { return "" }
 
 var _ ObjectStorage = (*StorageFile)(nil)

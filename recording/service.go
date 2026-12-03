@@ -8,6 +8,8 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
+	"mime"
 	"path"
 	"strings"
 	"sync"
@@ -23,11 +25,16 @@ import (
 // Service is the consent-gated session state machine. Storage is required for
 // uploads; CaptureTTL bounds a capture authorization.
 type Service struct {
-	DB                 port.DatabaseRepository
-	Consents           user.ConsentService
-	Storage            storage.ObjectStorage
-	CaptureTTL         time.Duration
-	MaxMediaBytes      int64
+	DB            port.DatabaseRepository
+	Consents      user.ConsentService
+	Storage       storage.ObjectStorage
+	CaptureTTL    time.Duration
+	MaxMediaBytes int64
+	// MaxAttachBytes bounds a whole file attached with BeginAttach; zero disables attaching.
+	MaxAttachBytes int64
+	AttachURLTTL   time.Duration
+	// MaxPendingAttach bounds a session's unfinished attachments; zero means 8.
+	MaxPendingAttach   int64
 	AllowedContentType map[string]bool
 	// ObjectKey overrides the default "recording/<sessionID>/<key>" layout. It
 	// must be deterministic and unique per (session, key), and stay under "recording/".
@@ -47,6 +54,20 @@ func (s *Service) captureTTL() time.Duration {
 		return s.CaptureTTL
 	}
 	return 15 * time.Minute
+}
+
+func (s *Service) maxPendingAttach() int64 {
+	if s.MaxPendingAttach > 0 {
+		return s.MaxPendingAttach
+	}
+	return 8
+}
+
+func (s *Service) attachURLSeconds() int {
+	if s.AttachURLTTL > 0 {
+		return int(s.AttachURLTTL / time.Second)
+	}
+	return 15 * 60
 }
 
 // CreateSession returns the session for (partnerID, contextRef), creating
@@ -148,14 +169,8 @@ func (s *Service) Start(ctx context.Context, sessionID int64, actorID int) (toke
 		if session.Status != StatusAwaitingConsent && session.Status != StatusAuthorized {
 			return ErrInvalidState
 		}
-		for _, p := range session.Participants {
-			consented, found, err := s.Consents.LatestConsentFor(ctx, p.UserID, session.ConsentType, EventRef(sessionID, session.Attempt), session.PolicyID)
-			if err != nil {
-				return err
-			}
-			if !found || !consented {
-				return ErrConsentMissing
-			}
+		if err := s.requireConsent(ctx, session); err != nil {
+			return err
 		}
 		var hash string
 		if token, hash, err = newToken(); err != nil {
@@ -231,11 +246,15 @@ func (s *Service) Stop(ctx context.Context, sessionID int64, actorID int) error 
 }
 
 // Reopen returns a stopped or ready session to awaiting consent under a new
-// attempt, so every participant must consent again. Media is kept.
+// attempt, so every participant must consent again. Ready media is kept;
+// unfinished attachments fail.
 func (s *Service) Reopen(ctx context.Context, sessionID int64, actorID int) (*Session, error) {
 	err := s.withLocked(ctx, sessionID, actorID, func(tx port.TxQueryService, session *sessionRow) error {
 		if session.Status != StatusStopped && session.Status != StatusReady {
 			return ErrInvalidState
+		}
+		if _, err := tx.Query(ctx, qFailPendingMedia, sessionID); err != nil {
+			return err
 		}
 		_, err := tx.Query(ctx, qReopen, sessionID)
 		return err
@@ -382,6 +401,133 @@ func (s *Service) Upload(ctx context.Context, sessionID int64, actorID int, capt
 	return media, s.promoteIfFinalizing(ctx, sessionID)
 }
 
+// BeginAttach reserves a pending media row for a whole file recorded outside
+// the capture flow and returns a direct upload URL for it. The session must be
+// authorized, stopped or ready with every participant's consent for its
+// current attempt.
+func (s *Service) BeginAttach(ctx context.Context, sessionID int64, actorID int, fileName, contentType string, sizeBytes int64) (int64, *storage.SignedUpload, error) {
+	if s.Storage == nil || s.MaxAttachBytes <= 0 {
+		return 0, nil, fmt.Errorf("recording: attachments are not configured")
+	}
+	if !s.AllowedContentType[contentType] || sizeBytes <= 0 {
+		return 0, nil, fmt.Errorf("recording: attachment size or content type is invalid")
+	}
+	if sizeBytes > s.MaxAttachBytes {
+		return 0, nil, ErrMediaTooLarge
+	}
+	var media *Media
+	err := s.withLocked(ctx, sessionID, actorID, func(tx port.TxQueryService, session *sessionRow) error {
+		if err := s.requireAttachable(ctx, session); err != nil {
+			return err
+		}
+		if _, pending, _, err := s.mediaCounts(ctx, tx, sessionID); err != nil {
+			return err
+		} else if pending >= s.maxPendingAttach() {
+			return ErrAttachPending
+		}
+		id := tx.GenID()
+		name := storage.SanitizeFilename(fileName)
+		key, err := s.storageKey(session.Session, fmt.Sprintf("attach/%d-%s", id, name[:min(len(name), maxAttachName)]))
+		if err != nil {
+			return err
+		}
+		media = &Media{ID: id, SessionID: sessionID, Bucket: s.Storage.Bucket(), ObjectKey: key, ContentType: contentType, SizeBytes: sizeBytes, Status: MediaPending}
+		_, err = tx.Query(ctx, qInsertMedia, id, sessionID, media.Bucket, key, contentType, sizeBytes, actorID)
+		return err
+	})
+	if err != nil {
+		return 0, nil, err
+	}
+	upload, err := s.Storage.GetSignedUploadURL(ctx, media.ObjectKey, contentType, s.attachURLSeconds())
+	if err != nil {
+		_, updateErr := s.query(ctx).Query(ctx, qSetMediaStatus, MediaFailed, sizeBytes, MediaFailed, media.ID)
+		return 0, nil, errors.Join(err, updateErr)
+	}
+	return media.ID, upload, nil
+}
+
+// CompleteAttach checks the uploaded object against the size and content type
+// declared to BeginAttach, marks the media ready and moves the session to
+// ready. A mismatched object is deleted and its media fails; a missing one
+// leaves it pending (ErrMediaNotReady). Idempotent once ready.
+func (s *Service) CompleteAttach(ctx context.Context, sessionID int64, actorID int, mediaID int64) (*Media, error) {
+	if s.Storage == nil {
+		return nil, fmt.Errorf("recording: storage is not configured")
+	}
+	if _, err := s.GetSession(ctx, sessionID, actorID); err != nil {
+		return nil, err
+	}
+	media, err := loadMedia(ctx, s.query(ctx), qGetMedia, mediaID, sessionID)
+	if err != nil || media.Status == MediaReady {
+		return media, err
+	}
+	if media.Status != MediaPending {
+		return nil, ErrInvalidState
+	}
+	info, err := s.Storage.StatObject(ctx, media.ObjectKey)
+	if errors.Is(err, storage.ErrNotFound) {
+		return nil, ErrMediaNotReady
+	}
+	if err != nil {
+		return nil, err
+	}
+	wantType, wantParams, wantErr := mime.ParseMediaType(media.ContentType)
+	gotType, gotParams, gotErr := mime.ParseMediaType(info.ContentType)
+	if info.Size != media.SizeBytes || wantErr != nil || gotErr != nil || wantType != gotType || !maps.Equal(wantParams, gotParams) {
+		media.Status = MediaFailed
+		_, updateErr := s.query(ctx).Query(ctx, qSetMediaStatus, MediaFailed, media.SizeBytes, MediaFailed, media.ID)
+		return media, errors.Join(ErrMediaMismatch, s.Storage.DeleteObject(ctx, media.ObjectKey), updateErr)
+	}
+	err = s.withLocked(ctx, sessionID, actorID, func(tx port.TxQueryService, session *sessionRow) error {
+		if err := s.requireAttachable(ctx, session); err != nil {
+			return err
+		}
+		current, err := loadMedia(ctx, tx, qGetMedia, mediaID, sessionID)
+		if err != nil || current.Status == MediaReady {
+			return err
+		}
+		if current.Status != MediaPending {
+			return ErrInvalidState
+		}
+		if _, err := tx.Query(ctx, qSetMediaStatus, MediaReady, media.SizeBytes, MediaReady, mediaID); err != nil {
+			return err
+		}
+		if _, err := tx.Query(ctx, qSetCapture, nil, nil, sessionID); err != nil {
+			return err
+		}
+		_, err = tx.Query(ctx, qSetStatus, StatusReady, sessionID)
+		return err
+	})
+	if err != nil {
+		return nil, err
+	}
+	media.Status = MediaReady
+	return media, nil
+}
+
+func (s *Service) requireAttachable(ctx context.Context, session *sessionRow) error {
+	switch session.Status {
+	case StatusAuthorized, StatusStopped, StatusReady:
+		return s.requireConsent(ctx, session)
+	}
+	return ErrInvalidState
+}
+
+// requireConsent fails unless every participant's latest decision for the
+// session's current attempt is affirmative.
+func (s *Service) requireConsent(ctx context.Context, session *sessionRow) error {
+	for _, p := range session.Participants {
+		consented, found, err := s.Consents.LatestConsentFor(ctx, p.UserID, session.ConsentType, EventRef(session.ID, session.Attempt), session.PolicyID)
+		if err != nil {
+			return err
+		}
+		if !found || !consented {
+			return ErrConsentMissing
+		}
+	}
+	return nil
+}
+
 // MediaURL returns a short-lived read URL for ready media to a participant.
 func (s *Service) MediaURL(ctx context.Context, sessionID int64, actorID int, mediaID int64, expirySeconds int) (string, error) {
 	if _, err := s.GetSession(ctx, sessionID, actorID); err != nil {
@@ -417,14 +563,10 @@ func (s *Service) signedMediaURL(ctx context.Context, expirySeconds int, query s
 	if s.Storage == nil || expirySeconds <= 0 {
 		return "", fmt.Errorf("recording: storage and positive expiry are required")
 	}
-	res, err := s.query(ctx).Query(ctx, query, args...)
+	media, err := loadMedia(ctx, s.query(ctx), query, args...)
 	if err != nil {
 		return "", err
 	}
-	if len(res.Rows) == 0 {
-		return "", ErrMediaNotFound
-	}
-	media := mediaFromRow(res.Rows[0])
 	switch media.Status {
 	case MediaReady:
 	case MediaPurged:

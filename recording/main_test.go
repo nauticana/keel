@@ -76,7 +76,7 @@ func (m *memStore) Query(_ context.Context, name string, args ...any) (*model.Qu
 			out.Rows = [][]any{{inv[0]}}
 		}
 	case qInsertMedia:
-		m.media[args[0].(int64)] = []any{args[0], args[1], args[2], args[3], args[4], int64(0), MediaPending, nil}
+		m.media[args[0].(int64)] = []any{args[0], args[1], args[2], args[3], args[4], args[5], MediaPending, nil}
 	case qGetMediaByKey:
 		for _, row := range m.media {
 			if row[1] == args[0] && row[3] == args[1] {
@@ -136,6 +136,12 @@ func (m *memStore) Query(_ context.Context, name string, args ...any) (*model.Qu
 				out.Rows = append(out.Rows, row)
 			}
 		}
+	case qFailPendingMedia:
+		for _, row := range m.media {
+			if row[1] == args[0] && row[6] == MediaPending {
+				row[6] = MediaFailed
+			}
+		}
 	case qSetMediaPurged:
 		if row := m.media[args[0].(int64)]; row[6] == MediaReady {
 			row[6] = MediaPurged
@@ -187,17 +193,31 @@ func consentKey(userID int, ref string) string { return fmt.Sprintf("%d:%s", use
 type memStorage struct {
 	storage.ObjectStorage
 	uploaded map[string]int64
+	types    map[string]string
 	deleted  []string
 	fail     bool
 }
 
-func (s *memStorage) PutObject(_ context.Context, key string, r io.Reader, _ string, _ map[string]string) error {
+func (s *memStorage) PutObject(_ context.Context, key string, r io.Reader, contentType string, _ map[string]string) error {
 	if s.fail {
 		return errors.New("bucket unavailable")
 	}
 	b, _ := io.ReadAll(r)
-	s.uploaded[key] = int64(len(b))
+	s.uploaded[key], s.types[key] = int64(len(b)), contentType
 	return nil
+}
+func (s *memStorage) GetSignedUploadURL(_ context.Context, key, contentType string, _ int) (*storage.SignedUpload, error) {
+	if s.fail {
+		return nil, errors.New("cannot sign")
+	}
+	return &storage.SignedUpload{URL: "https://upload/" + key, Headers: map[string]string{"Content-Type": contentType}}, nil
+}
+func (s *memStorage) StatObject(_ context.Context, key string) (*storage.ObjectInfo, error) {
+	size, ok := s.uploaded[key]
+	if !ok {
+		return nil, storage.ErrNotFound
+	}
+	return &storage.ObjectInfo{Size: size, ContentType: s.types[key]}, nil
 }
 func (s *memStorage) Bucket() string { return "rec" }
 func (s *memStorage) DeleteObject(_ context.Context, key string) error {
@@ -212,8 +232,8 @@ func newService(t *testing.T) (*Service, *memStore, *memConsents, *memStorage) {
 	t.Helper()
 	store := newMemStore()
 	consents := &memConsents{decisions: map[string]bool{}}
-	stor := &memStorage{uploaded: map[string]int64{}}
-	return &Service{DB: memRepo{store: store}, Consents: consents, Storage: stor, MaxMediaBytes: 1024, AllowedContentType: map[string]bool{"video/mp4": true}}, store, consents, stor
+	stor := &memStorage{uploaded: map[string]int64{}, types: map[string]string{}}
+	return &Service{DB: memRepo{store: store}, Consents: consents, Storage: stor, MaxMediaBytes: 1024, MaxAttachBytes: 4096, AllowedContentType: map[string]bool{"video/mp4": true}}, store, consents, stor
 }
 
 // readySession drives a single-participant session to recording and returns its capture token.

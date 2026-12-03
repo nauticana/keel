@@ -9,6 +9,15 @@
  },
  "migrations": [
   {
+   "version": "v1.3.19",
+   "title": "Direct uploads and recording attachments",
+   "tags": [
+    "breaking"
+   ],
+   "summary": "Object storage signs direct-upload URLs and reports stored size and type; recording sessions accept whole files filmed outside the capture flow.",
+   "body_markdown": "### Breaking\n\n`storage.ObjectStorage` gains `GetSignedUploadURL(ctx, key, contentType, expirySeconds) (*SignedUpload, error)` and `StatObject(ctx, key) (*ObjectInfo, error)`. Implementations outside keel, test fakes included, add both.\n\n### Added\n\n- `recording.Service.BeginAttach` and `CompleteAttach`, configured by `MaxAttachBytes` (zero disables), `AttachURLTTL` and `MaxPendingAttach`; `ErrMediaMismatch` when the uploaded object differs from the declared size or content type, `ErrAttachPending` past the pending bound.\n- Direct-upload URLs are create-only; the client sends `SignedUpload.Headers` unchanged.\n- `Reopen` now fails attachments still pending."
+  },
+  {
    "version": "v1.3.18",
    "title": "Inbound idempotency, WebSocket tickets, global roles in the schema",
    "tags": [

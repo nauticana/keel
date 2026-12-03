@@ -184,6 +184,9 @@ func TestFileStorageServesNoURLs(t *testing.T) {
 	if _, err := s.GetSignedURL(context.Background(), "k", 60); !errors.Is(err, ErrUnsupported) {
 		t.Errorf("signed URL: %v", err)
 	}
+	if _, err := s.GetSignedUploadURL(context.Background(), "k", "text/plain", 60); !errors.Is(err, ErrUnsupported) {
+		t.Errorf("signed upload URL: %v", err)
+	}
 	if u := s.PublicURL("k"); u != "" {
 		t.Errorf("public URL: %q", u)
 	}
@@ -210,5 +213,17 @@ func TestFileStorageRefusesReservedSegments(t *testing.T) {
 		if err := s.PutObject(context.Background(), key, strings.NewReader("x"), "", nil); !errors.Is(err, ErrInvalidKey) {
 			t.Errorf("%q: %v, want ErrInvalidKey", key, err)
 		}
+	}
+}
+
+func TestFileStorageStatObject(t *testing.T) {
+	s := newFileStore(t)
+	put(t, s, "a/b", "hello", nil)
+	info, err := s.StatObject(context.Background(), "a/b")
+	if err != nil || info.Size != 5 {
+		t.Fatalf("stat = %+v, %v; want size 5", info, err)
+	}
+	if _, err := s.StatObject(context.Background(), "a/missing"); !errors.Is(err, ErrNotFound) {
+		t.Errorf("missing: %v, want ErrNotFound", err)
 	}
 }

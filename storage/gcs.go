@@ -17,6 +17,9 @@ import (
 	"google.golang.org/api/option"
 )
 
+// gcsIfAbsent is the XML API precondition header; value 0 means "no live object".
+const gcsIfAbsent = "x-goog-if-generation-match"
+
 // StorageGCS is the Google Cloud Storage adapter.
 type StorageGCS struct {
 	client *storage.Client
@@ -260,20 +263,46 @@ func (s *StorageGCS) GetObjectAttributes(ctx context.Context, key string) (map[s
 // GetSignedURL returns a V4-signed URL valid for expirySeconds. Without a
 // private key in the credential, the runtime account signs through IAM
 // signBlob, which needs roles/iam.serviceAccountTokenCreator on itself.
-func (s *StorageGCS) GetSignedURL(ctx context.Context, key string, expirySeconds int) (string, error) {
+func (s *StorageGCS) GetSignedURL(_ context.Context, key string, expirySeconds int) (string, error) {
+	url, _, err := s.sign(key, http.MethodGet, "", expirySeconds)
+	return url, err
+}
+
+// GetSignedUploadURL signs the content type and the create-only precondition,
+// so GCS refuses a PUT that omits either or targets an existing object.
+func (s *StorageGCS) GetSignedUploadURL(_ context.Context, key, contentType string, expirySeconds int) (*SignedUpload, error) {
+	url, expiresAt, err := s.sign(key, http.MethodPut, contentType, expirySeconds, gcsIfAbsent+":0")
+	if err != nil {
+		return nil, err
+	}
+	return &SignedUpload{URL: url, Headers: map[string]string{"Content-Type": contentType, gcsIfAbsent: "0"}, ExpiresAt: expiresAt}, nil
+}
+
+func (s *StorageGCS) sign(key, method, contentType string, expirySeconds int, headers ...string) (string, time.Time, error) {
 	expiry, err := signedURLExpiry(expirySeconds)
 	if err != nil {
-		return "", err
+		return "", time.Time{}, err
 	}
+	expiresAt := time.Now().Add(expiry)
 	url, err := s.bucket.SignedURL(key, &storage.SignedURLOptions{
-		Method:  http.MethodGet,
-		Expires: time.Now().Add(expiry),
-		Scheme:  storage.SigningSchemeV4,
+		Method:      method,
+		ContentType: contentType,
+		Headers:     headers,
+		Expires:     expiresAt,
+		Scheme:      storage.SigningSchemeV4,
 	})
 	if err != nil {
-		return "", fmt.Errorf("gcs: sign URL for %s (the runtime account needs roles/iam.serviceAccountTokenCreator on itself, or a credential with a private key): %w", key, err)
+		return "", time.Time{}, fmt.Errorf("gcs: sign URL for %s (the runtime account needs roles/iam.serviceAccountTokenCreator on itself, or a credential with a private key): %w", key, err)
 	}
-	return url, nil
+	return url, expiresAt, nil
+}
+
+func (s *StorageGCS) StatObject(ctx context.Context, key string) (*ObjectInfo, error) {
+	attrs, err := s.bucket.Object(key).Attrs(ctx)
+	if err != nil {
+		return nil, gcsErr("stat", key, err)
+	}
+	return &ObjectInfo{Size: attrs.Size, ContentType: attrs.ContentType}, nil
 }
 
 var _ ObjectStorage = (*StorageGCS)(nil)

@@ -23,6 +23,7 @@ const (
 	qSessionsWithDueMedia = "sessions_with_due_media"
 	qDueMedia             = "due_media"
 	qSetMediaPurged       = "set_media_purged"
+	qFailPendingMedia     = "fail_pending_media"
 
 	selectSessionFields = "SELECT id, partner_id, context_ref, consent_type, status, capture_token_hash, capture_expires_at, policy_id, attempt, created_at FROM recording_session"
 	selectMediaFields   = "SELECT id, session_id, bucket, object_key, content_type, size_bytes, status, completed_at FROM recording_media"
@@ -59,6 +60,7 @@ VALUES (?, ?, ?, ?, ?, ?, ?)`,
 SELECT DISTINCT session_id FROM recording_media
  WHERE status = 'U' AND completed_at < ? AND session_id > ?
  ORDER BY session_id LIMIT ?`,
-	qDueMedia:       selectMediaFields + ` WHERE session_id = ? AND status = 'U' AND completed_at < ? ORDER BY id`,
-	qSetMediaPurged: `UPDATE recording_media SET status = 'R', purged_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'U'`,
+	qDueMedia:         selectMediaFields + ` WHERE session_id = ? AND status = 'U' AND completed_at < ? ORDER BY id`,
+	qFailPendingMedia: `UPDATE recording_media SET status = 'X' WHERE session_id = ? AND status = 'P'`,
+	qSetMediaPurged:   `UPDATE recording_media SET status = 'R', purged_at = CURRENT_TIMESTAMP WHERE id = ? AND status = 'U'`,
 }

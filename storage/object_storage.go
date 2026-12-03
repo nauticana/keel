@@ -54,6 +54,10 @@ type ObjectStorage interface {
 	GetObjectAndAttributes(ctx context.Context, key string) (*Component, error)
 	// GetSignedURL refuses an expiry outside 1..MaxSignedURLSeconds with ErrInvalidExpiry.
 	GetSignedURL(ctx context.Context, key string, expirySeconds int) (string, error)
+	// GetSignedUploadURL authorizes a create-only direct PUT of contentType at
+	// key. No provider bounds its size, so check StatObject before trusting it.
+	GetSignedUploadURL(ctx context.Context, key, contentType string, expirySeconds int) (*SignedUpload, error)
+	StatObject(ctx context.Context, key string) (*ObjectInfo, error)
 
 	// PublicURL returns the stable, non-expiring URL at which an object is
 	// served when the bucket is publicly readable. It makes no API call and
