@@ -13,6 +13,7 @@ import (
 	"github.com/nauticana/keel/model"
 	"github.com/nauticana/keel/port"
 	"github.com/nauticana/keel/secret"
+	"github.com/nauticana/keel/tablog"
 )
 
 const (
@@ -59,6 +60,8 @@ SELECT c.conname, t.relname, k.ord, a.attname, p.relname, pa.attname
 
 		data.QGetColumnDisplay: `SELECT table_name, column_name, display_mode, display_width, display_rows, currency_path FROM column_display_attribute`,
 
+		data.QGetTableSettings: `SELECT table_name, log_changes FROM table_setting`,
+
 		data.QGetPrimaryKeys: `
 SELECT p.table_name, k.ordinal_position, k.column_name
   FROM information_schema.table_constraints p,
@@ -78,6 +81,9 @@ type RepositoryPgsql struct {
 	data.AbstractRepository
 	Secrets secret.SecretProvider
 	Client  *pgxpool.Pool
+	// Changes records changes to log_changes tables; Connect defaults it to
+	// table_change_log.
+	Changes port.TableLogger
 }
 
 func (r *RepositoryPgsql) Connect(ctx context.Context) error {
@@ -106,6 +112,9 @@ func (r *RepositoryPgsql) Connect(ctx context.Context) error {
 	r.Client, err = pgxpool.NewWithConfig(ctx, cfg)
 	if err != nil {
 		return fmt.Errorf("failed to connect to PostgreSQL: %w", err)
+	}
+	if r.Changes == nil {
+		r.Changes = &tablog.TableLoggerPgsql{Client: r.Client, Schema: *common.DBschema}
 	}
 	r.QuerySvc = &QueryServicePgsql{
 		Client:      r.Client,
@@ -397,6 +406,7 @@ func (r *RepositoryPgsql) CreateTableService(ctx context.Context, table *model.T
 		Grants:      r.Grants(),
 		Schema:      *common.DBschema,
 		Client:      r.Client,
+		Changes:     r.Changes,
 	}
 }
 
@@ -572,6 +582,10 @@ func NewPgSQLDatabase(ctx context.Context, secretProvider secret.SecretProvider,
 		return nil, err
 	}
 	return repoOLTP, nil
+}
+
+func (r *RepositoryPgsql) ChangeLog() port.TableLogger {
+	return r.Changes
 }
 
 var _ port.DatabaseRepository = (*RepositoryPgsql)(nil)

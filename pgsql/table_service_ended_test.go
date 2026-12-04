@@ -41,7 +41,7 @@ func TestEndedRowsAreReadOnly(t *testing.T) {
 			if qc.sql == "" {
 				t.Fatalf("%s issued no statement", name)
 			}
-			if got := strings.HasSuffix(qc.sql, ` AND "endda" IS NULL`); got != guarded {
+			if got := strings.Contains(qc.sql, ` AND "endda" IS NULL`); got != guarded {
 				t.Errorf("%s (guarded=%v): %s", name, guarded, qc.sql)
 			}
 		}

@@ -157,7 +157,8 @@ keel/
 ├── port/                      # Pluggable component interfaces (messaging, notification, quota,
 │                              #   table change logger, web socket hub, ID generator)
 ├── data/                      # AbstractRepository, AbstractTableService, DatabaseRepository / TxView /
-│                              #   QueryService interfaces, file TableLogger, SnowflakeGenerator
+│                              #   QueryService interfaces, SnowflakeGenerator
+├── tablog/                   # TableLogger implementations: PostgreSQL table, JSON files
 ├── pgsql/                     # PostgreSQL adapter (pgx/v5): repository, table service,
 │                              #   query service, tx-bound query service, tx view
 ├── schema/                    # YAML schema definitions + seed loader + schemagen model
@@ -255,6 +256,8 @@ A role spans partners when its `authorization_role.is_global` is set (`SUPER`, `
 | TABLE | user_account | | S | SIUD | SIU | | |
 | TABLE | user_permission | | S | SIUD | SIUD | | S |
 | TABLE | user_account_history | | S | S | S | | |
+| TABLE | table_change_log | | | S | | | |
+| TABLE | table_setting | | | SIU | | | |
 | TABLE | user_account_policy | | S | SIUD | S | S | |
 | TABLE | partner_user | | | SI | S | S | SI |
 | **Framework** | | | | | | | |

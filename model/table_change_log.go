@@ -2,13 +2,27 @@ package model
 
 import "time"
 
+// ChangeLogTable is the database change log; the codes are its action domain.
+const (
+	ChangeLogTable = "table_change_log"
+	ChangeInsert   = "I"
+	ChangeUpdate   = "U"
+	ChangeDelete   = "D"
+	ChangeAction   = "A"
+)
+
+// TableChangeLog is one recorded change: a row write (Insert, Update, Delete)
+// or a table action (Action, named by ActionName).
 type TableChangeLog struct {
-	ID        int64
-	TableName string
-	RecordKey string
-	Action    string
-	DataHash  string
-	OldData   map[string]any
+	ID         int64
+	TableName  string
+	RecordKey  string
+	Action     string
+	ActionName string
+	DataHash   string
+	OldData    map[string]any
+	NewData    map[string]any
+	RequestID  string
 	// PartnerID / OwnerUserID snapshot the changed row's partner_id / user_id
 	// at write time: the source row may be gone or re-homed by the time the
 	// log is read, so scope cannot be re-derived by joining back.

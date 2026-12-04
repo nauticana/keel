@@ -150,6 +150,15 @@ CREATE TABLE IF NOT EXISTS column_display_attribute (
     CONSTRAINT column_display_attribute_pk PRIMARY KEY (table_name, column_name)
 );
 
+-- Per-table runtime behavior, read when the repository starts. log_changes
+-- records the table's generic writes and table actions through the
+-- configured change log.
+CREATE TABLE IF NOT EXISTS table_setting (
+    table_name                           VARCHAR(63)   NOT NULL,
+    log_changes                          BOOLEAN       NOT NULL DEFAULT FALSE,
+    CONSTRAINT table_setting_pk PRIMARY KEY (table_name)
+);
+
 -- Per-table custom actions surfaced as buttons in CRUD UIs. Each row
 -- registers ONE action; the downstream application must also (a) seed
 -- the matching authorization_object + authorization_object_action rows
@@ -618,6 +627,34 @@ CREATE TABLE IF NOT EXISTS partner_signin_network (
     created_at                           TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT partner_signin_network_pk PRIMARY KEY (partner_id, cidr)
 );
+
+-- Append-only store of the PostgreSQL change log: changes to the tables
+-- whose table_setting has log_changes.
+-- action I=insert, U=update, D=delete, A=table action (named by action_name).
+-- old_data and new_data are JSON objects of the row without its secret
+-- columns. partner_id snapshots the changed row's partner; NULL on tables
+-- without one.
+CREATE TABLE IF NOT EXISTS table_change_log (
+    id                                   BIGINT        NOT NULL,
+    table_name                           VARCHAR(60)   NOT NULL,
+    record_key                           VARCHAR(255) ,
+    action                               CHAR(1)       NOT NULL,
+    action_name                          VARCHAR(60)  ,
+    old_data                             TEXT         ,
+    new_data                             TEXT         ,
+    partner_id                           BIGINT       ,
+    created_by                           BIGINT       ,
+    request_id                           VARCHAR(128) ,
+    created_at                           TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    CONSTRAINT table_change_log_pk PRIMARY KEY (id),
+    CONSTRAINT chk_table_change_log_action CHECK (action IN ('I', 'U', 'D', 'A'))
+);
+CREATE INDEX IF NOT EXISTS idx_table_change_log_partner ON table_change_log(partner_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_table_change_log_record ON table_change_log(table_name, record_key);
+CREATE INDEX IF NOT EXISTS idx_table_change_log_actor ON table_change_log(created_by);
+
+CREATE SEQUENCE IF NOT EXISTS table_change_log_seq INCREMENT BY 1 START WITH 1;
+INSERT INTO table_sequence_usage (table_name, column_name, sequence_name) VALUES ('table_change_log', 'id', 'table_change_log_seq') ON CONFLICT DO NOTHING;
 
 -- Background worker registration and heartbeat
 CREATE TABLE IF NOT EXISTS service_registry (
@@ -2556,6 +2593,24 @@ BEGIN
      WHERE constraint_name = 'partner_signin_networks' AND table_name = 'partner_signin_network'
   ) THEN
     ALTER TABLE partner_signin_network ADD CONSTRAINT partner_signin_networks FOREIGN KEY (partner_id) REFERENCES business_partner(id) ON DELETE CASCADE;
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.table_constraints
+     WHERE constraint_name = 'partner_change_logs' AND table_name = 'table_change_log'
+  ) THEN
+    ALTER TABLE table_change_log ADD CONSTRAINT partner_change_logs FOREIGN KEY (partner_id) REFERENCES business_partner(id);
+  END IF;
+END $$;
+DO $$
+BEGIN
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.table_constraints
+     WHERE constraint_name = 'user_change_logs' AND table_name = 'table_change_log'
+  ) THEN
+    ALTER TABLE table_change_log ADD CONSTRAINT user_change_logs FOREIGN KEY (created_by) REFERENCES user_account(id);
   END IF;
 END $$;
 DO $$

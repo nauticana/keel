@@ -19,6 +19,9 @@ type Database struct {
 	// Checked records every grant asked for, with its principal.
 	Checked []string
 	As      []model.Principal
+	// Tables answers GetTableDefinition; Changes answers ChangeLog.
+	Tables  map[string]*model.TableDefinition
+	Changes port.TableLogger
 }
 
 // NewDatabase returns a database whose callers hold grants ("TABLE/SELECT/foo").
@@ -52,6 +55,14 @@ func (d *Database) CheckActionPermission(_ context.Context, principal model.Prin
 	d.Checked = append(d.Checked, key)
 	d.As = append(d.As, principal)
 	return principal.Valid() && d.Grants[key], false
+}
+
+func (d *Database) GetTableDefinition(name string) *model.TableDefinition {
+	return d.Tables[name]
+}
+
+func (d *Database) ChangeLog() port.TableLogger {
+	return d.Changes
 }
 
 var _ port.DatabaseRepository = (*Database)(nil)

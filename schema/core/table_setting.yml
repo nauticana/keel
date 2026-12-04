@@ -1,0 +1,12 @@
+table: table_setting
+comment: |
+  Per-table runtime behavior, read when the repository starts. log_changes
+  records the table's generic writes and table actions through the
+  configured change log.
+columns:
+  - name: table_name
+    type: VARCHAR(63)
+  - name: log_changes
+    type: BOOLEAN
+    default: "FALSE"
+primary_key: [table_name]

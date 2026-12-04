@@ -20,6 +20,8 @@ type actionGrantDB struct {
 	actions map[string]bool
 }
 
+func (actionGrantDB) GetTableDefinition(string) *model.TableDefinition { return nil }
+
 func (d actionGrantDB) CheckActionPermission(_ context.Context, p model.Principal, object, action, scope string) (bool, bool) {
 	return p.Valid() && scope == d.scope && d.actions[object+"/"+action], false
 }

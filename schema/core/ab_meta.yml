@@ -14,6 +14,7 @@ tables:
   - rest_report_param
   - rest_report_series
   - column_display_attribute
+  - table_setting
   - table_action
   - table_action_parameter
   - user_account

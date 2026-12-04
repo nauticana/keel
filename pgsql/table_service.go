@@ -2,6 +2,8 @@ package pgsql
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"reflect"
 	"strings"
@@ -13,6 +15,7 @@ import (
 	"github.com/nauticana/keel/data"
 	"github.com/nauticana/keel/model"
 	"github.com/nauticana/keel/port"
+	"github.com/nauticana/keel/tablog"
 )
 
 // scopePartnerFilter pins a PartnerSpecific query to the caller's partner: a
@@ -56,8 +59,10 @@ type TableServicePgsql struct {
 	// either pooled or transactional writes. Keep this as an
 	// interface, not a concrete type — the interface widening was
 	// the whole point of the v0.4.2 P1-35 refactor.
-	Client        pgxQuerier
-	Schema        string
+	Client pgxQuerier
+	Schema string
+	// Changes records writes to a log_changes table.
+	Changes       port.TableLogger
 	sqlSelectAll  string
 	sqlWhereByID  string
 	sqlSelectByID string
@@ -72,6 +77,9 @@ type TableServicePgsql struct {
 func (s *TableServicePgsql) WithTx(tx pgx.Tx) *TableServicePgsql {
 	cp := *s
 	cp.Client = tx
+	if logger, ok := s.Changes.(*tablog.TableLoggerPgsql); ok {
+		cp.Changes = logger.WithTx(tx)
+	}
 	return &cp
 }
 
@@ -608,16 +616,19 @@ func (s *TableServicePgsql) InsertSingle(ctx context.Context, partnerID int64, u
 		plc++
 		args = append(args, v)
 	}
-	sql := "INSERT INTO " + s.quotedTable() + " (" + strings.Join(cols, ", ") + ") VALUES (" + strings.Join(vals, ", ") + ")"
+	returning := ""
 	if hasSequence {
-		sql += " RETURNING " + quoteIdent(seqColumn)
-		var id int64
-		if err := s.Client.QueryRow(ctx, sql, args...).Scan(&id); err != nil {
+		returning = quoteIdent(seqColumn)
+	}
+	id, err := s.write(ctx, "INSERT INTO "+s.quotedTable()+" ("+strings.Join(cols, ", ")+") VALUES ("+strings.Join(vals, ", ")+")",
+		model.ChangeInsert, returning, args, userID)
+	if hasSequence {
+		if err != nil {
 			return -1, fmt.Errorf("failed to insert record: %w", err)
 		}
 		return id, nil
 	}
-	if _, err := s.Client.Exec(ctx, sql, args...); err != nil {
+	if err != nil {
 		return -1, err
 	}
 	return generatedID, nil
@@ -635,9 +646,8 @@ func isPositiveID(v any) bool {
 // callers can distinguish "row inserted, no id" from "row inserted
 // with an int64 id".
 func (s *TableServicePgsql) Insert(ctx context.Context, partnerID int64, userID int, item any) ([]int64, error) {
-	allowed, _ := s.CheckPermission(ctx, model.UserPrincipal(userID), "INSERT")
-	if !allowed {
-		return nil, noAuthorization("INSERT", s.Table.TableName)
+	if err := s.authorizeWrite(ctx, userID, "INSERT"); err != nil {
+		return nil, err
 	}
 	val := reflect.ValueOf(item)
 	// UserSpecific writes are STRICT: the user_id column is force-set
@@ -678,9 +688,8 @@ func (s *TableServicePgsql) Insert(ctx context.Context, partnerID int64, userID 
 }
 
 func (s *TableServicePgsql) Update(ctx context.Context, partnerID int64, userID int, item any) error {
-	allowed, _ := s.CheckPermission(ctx, model.UserPrincipal(userID), "UPDATE")
-	if !allowed {
-		return noAuthorization("UPDATE", s.Table.TableName)
+	if err := s.authorizeWrite(ctx, userID, "UPDATE"); err != nil {
+		return err
 	}
 	if s.sqlUpdateByID == "" {
 		return nil // no updatable columns
@@ -753,8 +762,7 @@ func (s *TableServicePgsql) Update(ctx context.Context, partnerID int64, userID 
 		sqlText += " AND " + quoteIdent("user_id") + " = " + s.Placeholder(len(vals)+1)
 		vals = append(vals, userID)
 	}
-	sqlText += s.openRowGuard()
-	_, err := s.Client.Exec(ctx, sqlText, vals...)
+	_, err := s.write(ctx, sqlText+s.openRowGuard(), model.ChangeUpdate, "", vals, userID)
 	return err
 }
 
@@ -767,9 +775,8 @@ func (s *TableServicePgsql) openRowGuard() string {
 }
 
 func (s *TableServicePgsql) Patch(ctx context.Context, partnerID int64, userID int, key map[string]any, changes map[string]any) error {
-	allowed, _ := s.CheckPermission(ctx, model.UserPrincipal(userID), "UPDATE")
-	if !allowed {
-		return noAuthorization("UPDATE", s.Table.TableName)
+	if err := s.authorizeWrite(ctx, userID, "UPDATE"); err != nil {
+		return err
 	}
 	globalRole := s.IsGlobalRole(ctx, userID)
 	applyPartner := s.Table.PartnerSpecific && !(userID <= 0 && partnerID <= 0) && !globalRole
@@ -848,8 +855,8 @@ func (s *TableServicePgsql) Patch(ctx context.Context, partnerID int64, userID i
 		vals = append(vals, userID)
 		where = append(where, quoteIdent("user_id")+" = "+s.Placeholder(len(vals)))
 	}
-	sqlText := "UPDATE " + s.quotedTable() + " SET " + strings.Join(set, ", ") + " WHERE " + strings.Join(where, " AND ") + s.openRowGuard()
-	_, err := s.Client.Exec(ctx, sqlText, vals...)
+	_, err := s.write(ctx, "UPDATE "+s.quotedTable()+" SET "+strings.Join(set, ", ")+" WHERE "+strings.Join(where, " AND ")+s.openRowGuard(),
+		model.ChangeUpdate, "", vals, userID)
 	return err
 }
 
@@ -871,9 +878,8 @@ func hasColumn(m map[string]any, col *model.TableColumn) bool {
 }
 
 func (s *TableServicePgsql) Delete(ctx context.Context, partnerID int64, userID int, where map[string]any) error {
-	allowed, _ := s.CheckPermission(ctx, model.UserPrincipal(userID), "DELETE")
-	if !allowed {
-		return noAuthorization("DELETE", s.Table.TableName)
+	if err := s.authorizeWrite(ctx, userID, "DELETE"); err != nil {
+		return err
 	}
 	// PartnerUserScoped DELETE defense-in-depth: bar a PARTNER_ADMIN
 	// from deleting a user_account belonging to another partner via a
@@ -943,9 +949,139 @@ func (s *TableServicePgsql) Delete(ctx context.Context, partnerID int64, userID 
 		}
 		sqlText = "DELETE FROM " + s.quotedTable() + " WHERE " + strings.Join(conditions, " AND ")
 	}
-	sqlText += s.openRowGuard()
-	_, err := s.Client.Exec(ctx, sqlText, vals...)
+	_, err := s.write(ctx, sqlText+s.openRowGuard(), model.ChangeDelete, "", vals, userID)
 	return err
+}
+
+// authorizeWrite refuses a write the caller holds no grant for, and every
+// generic write to the change log itself.
+func (s *TableServicePgsql) authorizeWrite(ctx context.Context, userID int, action string) error {
+	if allowed, _ := s.CheckPermission(ctx, model.UserPrincipal(userID), action); !allowed || s.Table.TableName == model.ChangeLogTable {
+		return noAuthorization(action, s.Table.TableName)
+	}
+	return nil
+}
+
+// write runs one row statement and returns the RETURNING column's value of
+// its first row (-1 without one). On a log_changes table it also hands every
+// changed row's images to Changes before the write commits, so a failed
+// record undoes the write.
+func (s *TableServicePgsql) write(ctx context.Context, dml, action, returning string, args []any, userID int) (int64, error) {
+	if !s.Table.LogChanges {
+		if returning == "" {
+			_, err := s.Client.Exec(ctx, dml, args...)
+			return -1, err
+		}
+		var id int64
+		err := s.Client.QueryRow(ctx, dml+" RETURNING "+returning, args...).Scan(&id)
+		return id, err
+	}
+	if s.Changes == nil {
+		return -1, fmt.Errorf("change log: %s logs changes but no change log is configured", s.Table.TableName)
+	}
+	if beginner, ok := s.Client.(interface {
+		Begin(context.Context) (pgx.Tx, error)
+	}); ok {
+		tx, err := beginner.Begin(ctx)
+		if err != nil {
+			return -1, err
+		}
+		id, err := s.WithTx(tx).writeLogged(ctx, dml, action, returning, args, userID)
+		if err == nil {
+			err = tx.Commit(ctx)
+		}
+		if err != nil {
+			return -1, errors.Join(err, tx.Rollback(context.WithoutCancel(ctx)))
+		}
+		return id, nil
+	}
+	return s.writeLogged(ctx, dml, action, returning, args, userID)
+}
+
+func (s *TableServicePgsql) writeLogged(ctx context.Context, dml, action, returning string, args []any, userID int) (int64, error) {
+	rows, err := s.Client.Query(ctx, s.changedRowsSQL(dml, action, returning), args...)
+	if err != nil {
+		return -1, err
+	}
+	var changed [][]any
+	for rows.Next() {
+		values, err := rows.Values()
+		if err != nil {
+			rows.Close()
+			return -1, err
+		}
+		changed = append(changed, values)
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return -1, err
+	}
+	id := int64(-1)
+	for i, row := range changed {
+		if i == 0 && returning != "" {
+			id = common.AsInt64(row[0])
+		}
+		change := &model.TableChangeLog{TableName: s.Table.TableName, RecordKey: common.AsString(row[1]), Action: action,
+			PartnerID: common.AsInt64(row[4]), CreatedBy: userID, RequestID: common.RequestIDFromContext(ctx)}
+		if err := errors.Join(s.rowImage(row[2], &change.OldData), s.rowImage(row[3], &change.NewData)); err != nil {
+			return -1, err
+		}
+		if err := s.Changes.LogChange(ctx, change); err != nil {
+			return -1, err
+		}
+	}
+	return id, nil
+}
+
+// rowImage decodes a JSON row image into image; NULL leaves it nil.
+func (s *TableServicePgsql) rowImage(v any, image *map[string]any) error {
+	if v == nil {
+		return nil
+	}
+	if err := json.Unmarshal([]byte(common.AsString(v)), image); err != nil {
+		return fmt.Errorf("change log: decode %s row image: %w", s.Table.TableName, err)
+	}
+	return nil
+}
+
+// changedRowsSQL wraps dml to return, per changed row: the RETURNING column,
+// the key joined by "/", the old and new images without secret columns, and
+// partner_id. The statement snapshot predates the write, so a row joined back
+// from the table is the old one.
+func (s *TableServicePgsql) changedRowsSQL(dml, action, returning string) string {
+	keys := make([]string, len(s.Table.Keys))
+	join := make([]string, len(s.Table.Keys))
+	for i, key := range s.Table.Keys {
+		keys[i] = "c." + quoteIdent(key.ColumnName)
+		join[i] = "o." + quoteIdent(key.ColumnName) + " = " + keys[i]
+	}
+	partner, redact := "NULL", ""
+	var secrets []string
+	for _, col := range s.Table.Columns {
+		if col.ColumnName == "partner_id" {
+			partner = "c." + quoteIdent(col.ColumnName)
+		}
+		if col.DisplayMode == model.DisplaySecret {
+			secrets = append(secrets, quoteSQLString(col.ColumnName))
+		}
+	}
+	if len(secrets) > 0 {
+		redact = " - ARRAY[" + strings.Join(secrets, ", ") + "]"
+	}
+	oldData, newData, from := "NULL", "(to_jsonb(c)"+redact+")::text", "changed c"
+	switch action {
+	case model.ChangeUpdate:
+		oldData = "(to_jsonb(o)" + redact + ")::text"
+		from += " LEFT JOIN " + s.quotedTable() + " o ON " + strings.Join(join, " AND ")
+	case model.ChangeDelete:
+		oldData, newData = newData, oldData
+	}
+	id := "-1"
+	if returning != "" {
+		id = "c." + returning
+	}
+	return "WITH changed AS (" + dml + " RETURNING *) SELECT " + id + ", concat_ws('/', " + strings.Join(keys, ", ") + "), " +
+		oldData + ", " + newData + ", " + partner + " FROM " + from
 }
 
 func (s *TableServicePgsql) Post(ctx context.Context, partnerID int64, userID int, data ...any) error {

@@ -20,6 +20,8 @@ type grantDB struct {
 	actions map[string]bool
 }
 
+func (grantDB) GetTableDefinition(string) *model.TableDefinition { return nil }
+
 func (d grantDB) CheckActionPermission(_ context.Context, p model.Principal, object, action, scope string) (bool, bool) {
 	return p.Valid() && object == SubscriptionAuthObject && scope == "partner_plan_subscription" && d.actions[action], false
 }

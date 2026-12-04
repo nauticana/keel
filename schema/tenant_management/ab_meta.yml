@@ -7,3 +7,4 @@ tables:
   - partner_domain_verification
   - partner_domain_challenge
   - partner_signin_network
+  - table_change_log

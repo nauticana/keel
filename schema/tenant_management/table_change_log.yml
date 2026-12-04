@@ -1,0 +1,66 @@
+table: table_change_log
+comment: |
+  Append-only store of the PostgreSQL change log: changes to the tables
+  whose table_setting has log_changes.
+  action I=insert, U=update, D=delete, A=table action (named by action_name).
+  old_data and new_data are JSON objects of the row without its secret
+  columns. partner_id snapshots the changed row's partner; NULL on tables
+  without one.
+columns:
+  - name: id
+    type: BIGINT
+  - name: table_name
+    type: VARCHAR(60)
+  - name: record_key
+    type: VARCHAR(255)
+    nullable: true
+    comment: The row's key columns joined by "/"; NULL for a table action
+  - name: action
+    type: CHAR(1)
+  - name: action_name
+    type: VARCHAR(60)
+    nullable: true
+  - name: old_data
+    type: TEXT
+    nullable: true
+  - name: new_data
+    type: TEXT
+    nullable: true
+  - name: partner_id
+    type: BIGINT
+    nullable: true
+  - name: created_by
+    type: BIGINT
+    nullable: true
+    comment: The acting account; NULL for a system or API-key caller
+  - name: request_id
+    type: VARCHAR(128)
+    nullable: true
+  - name: created_at
+    type: TIMESTAMP
+    default: CURRENT_TIMESTAMP
+primary_key: [id]
+sequence:
+  name: table_change_log_seq
+  column: id
+indexes:
+  - name: idx_table_change_log_partner
+    columns: [partner_id, created_at]
+  - name: idx_table_change_log_record
+    columns: [table_name, record_key]
+  - name: idx_table_change_log_actor
+    columns: [created_by]
+foreign_keys:
+  - name: partner_change_logs
+    columns: [partner_id]
+    references:
+      table: business_partner
+      columns: [id]
+  - name: user_change_logs
+    columns: [created_by]
+    references:
+      table: user_account
+      columns: [id]
+checks:
+  - name: chk_table_change_log_action
+    expression: "action IN ('I', 'U', 'D', 'A')"

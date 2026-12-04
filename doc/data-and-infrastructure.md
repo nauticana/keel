@@ -297,11 +297,28 @@ The explicit `noop` mode returns `messaging.NoOpPublisher`, so a brokerless depl
 
 `messaging.NATSConnect(ctx, secrets)` returns a raw `*nats.Conn` for callers that need plain NATS (e.g. WebSocket fan-out hubs that want low-latency core pub/sub without JetStream overhead). It honors the same `nats_url` / `nats_name` / `nats_creds_secret` configuration used by the JetStream publisher and subscriber, so a single deployment configures all three from one set of values.
 
-## Table Change Log
+## Change Log
+
+Generic table writes and table actions on a table whose `table_setting.log_changes` is set are handed to the repository's `port.TableLogger`, one `model.TableChangeLog` per change. keel seeds the setting for `table_setting` itself, `application_config_value`, `authorization_role`, `authorization_role_permission`, `user_permission`, `partner_user` and `business_partner`; an application adds rows for its own tables. Settings are read when the repository starts, so a change applies at the next start; changing one is itself recorded. `SECURITY_ADMIN` maintains them through generic REST.
+
+| `Action` | Recorded by | `OldData` / `NewData` |
+|---|---|---|
+| `I`, `U`, `D` | `TableServicePgsql` `Insert`, `Update`, `Patch`, `Delete`, one change per changed row | the row before / after, without its `S` (secret) display-mode columns |
+| `A` | `handler.WrapTableAction` for non-`GET` requests, with `ActionName` | none |
+
+- The write statement returns each changed row's images, and every change reaches `LogChange` before the write commits; a failed record fails the write. A logged write outside a transaction runs in one of its own. Under concurrent updates of one row the before image is the statement's snapshot.
+- A table action is recorded after authorization and before it runs; a failed record refuses the action (500). The record states that an authorized caller invoked the action, not that it succeeded: `RequestID` ties it to the access log, which holds the status and client address.
+- `CreatedBy` is the session user, 0 for a system or API-key caller. `PartnerID` is the changed row's `partner_id` (the session partner for an action), 0 on tables without one.
+- A table that logs changes refuses its writes and actions when no logger is configured.
+- Writes that bypass `TableServicePgsql` (named SQL in services) are not recorded; such a service records a `model.TableChangeLog` through `DatabaseRepository.ChangeLog()`, or exposes a table action.
+
+`RepositoryPgsql.Changes` selects the logger; `Connect` defaults it to `tablog.TableLoggerPgsql`, which stores changes in `table_change_log`. Bound to a write's transaction, its record commits with the write. The table is append-only: every generic write to it is refused, whatever the grant. It is read through generic REST (filters and paging included); `SECURITY_ADMIN` holds `TABLE SELECT`. It is partner-specific, so a partner role granted `SELECT` sees its own partner's rows only, and it has no owner column, so an owner-scoped `GetChange` finds nothing.
+
+## Table Change Log port
 
 `port.TableLogger` writes and reads one row by id; query-style reads (`FindChanges`) are the optional `port.ChangeQuerier` capability, which the file logger does not implement — assert for it at composition time.
 
-`port.TableLogger` ([port/table_logger.go](../port/table_logger.go)) is the audit store for row changes. `data.TableLoggerFile` is the bundled implementation (one JSON file per row under `<RootPath>/YYYYMMDD/`, reads by id only); a database-backed logger is a downstream concern.
+`port.TableLogger` ([port/table_logger.go](../port/table_logger.go)) is the audit store for row changes. The implementations live in package `tablog`: `TableLoggerPgsql` stores in `table_change_log`; `TableLoggerFile` writes one JSON file per change under `<RootPath>/YYYYMMDD/` and reads by id only. One `model.TableChangeLog` carries every kind of change: `Action`, `ActionName` for a table action, `OldData` and `NewData`, `RequestID`.
 
 ```go
 type TableLogger interface {
@@ -520,6 +537,8 @@ this summary can be checked directly against the generated schema.
 | `user_account` | User accounts with password, 2FA fields, email verification time and method |
 | `user_permission` | User-to-role assignments |
 | `user_account_history` | Login audit trail |
+| `table_setting` | Per-table runtime behavior: `log_changes` |
+| `table_change_log` | Append-only record of generic writes and table actions on tables with `log_changes` |
 | `user_registration` | Email confirmation flow |
 | `business_partner` | Tenant/business-partner identity |
 | `partner_user` | Effective-dated membership of users in partners |

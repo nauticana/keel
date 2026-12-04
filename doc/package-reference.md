@@ -10,7 +10,8 @@ Current Keel packages and their responsibilities.
 | `config` | DB-backed composite runtime configuration, flag parsing helpers, and atomic reload (see **Runtime Configuration**) |
 | `model` | Domain-agnostic models: `TableDefinition`, `TableColumn`, `ForeignKey`, `UserSession`, `PasswordPolicy`, `QueryResult`, `AppError`, `UserMenu`, `DeviceToken`, `TableChangeLog` |
 | `port` | Interface definitions for all pluggable components — **including database access** (`DatabaseRepository`, `QueryService`, `TxQueryService`, `TableService`, `TxView`), plus auth, cache, storage, messaging, login, ID generation, quota, web socket, table change logger, `TrustGuard` admission checks. Depend on these, not on concrete `pgsql`/`data` types. |
-| `data` | `AbstractRepository`, `AbstractTableService` (embed-only bases that implement the `port` DB interfaces), file-based `TableLogger`, Snowflake bigint id generator |
+| `data` | `AbstractRepository`, `AbstractTableService` (embed-only bases that implement the `port` DB interfaces), Snowflake bigint id generator |
+| `tablog` | `port.TableLogger` implementations: `TableLoggerPgsql` (the `table_change_log` table), `TableLoggerFile` (one JSON file per change) |
 | `pgsql/sqlsmoke` | Test support: load schema files into a throwaway PostgreSQL and PREPARE every named query, so SQL drift fails in `go test` |
 | `pgsql` | PostgreSQL implementation using `pgx/v5` — repository, table service, query service, tx-bound query service, tx view. For typed reads against a fixed schema, use [`pgx.CollectRows[T]`](https://pkg.go.dev/github.com/jackc/pgx/v5#CollectRows) directly (already in scope; no keel wrapper needed); reserve `QueryService.Query` for metadata-driven dynamic-schema reads where the `[][]any` shape is intentional. |
 | `schema` | YAML-based schema definition + seed loader, plus the `schemagen` model used by `cmd/schemagen` to emit DDL/DML for any supported dialect |

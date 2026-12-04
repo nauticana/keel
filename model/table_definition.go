@@ -33,7 +33,10 @@ type TableDefinition struct {
 	// EndedReadOnly marks an effective-dated table whose rows are immutable
 	// once endda is set: generic Update, Patch and Delete skip them. A change
 	// after that is a new row.
-	EndedReadOnly      bool
+	EndedReadOnly bool
+	// LogChanges hands the table's generic writes and table actions to the
+	// repository's TableLogger (table_setting.log_changes).
+	LogChanges         bool
 	QuotaResource      string
 	QuotaPartnerColumn string
 	QuotaStringColumn  string

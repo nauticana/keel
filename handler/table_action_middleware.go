@@ -1,8 +1,11 @@
 package handler
 
 import (
+	"context"
+	"fmt"
 	"net/http"
 
+	"github.com/nauticana/keel/common"
 	"github.com/nauticana/keel/model"
 	"github.com/nauticana/keel/port"
 	"github.com/nauticana/keel/user"
@@ -52,6 +55,21 @@ func WrapTableAction(db port.DatabaseRepository, userSvc user.UserService, authO
 				"missing permission "+authObject+"/"+action+" on "+scope)
 			return
 		}
+		// Recorded before the action runs, so none goes unrecorded; reads are not changes.
+		if table := db.GetTableDefinition(scope); r.Method != http.MethodGet && table != nil && table.LogChanges {
+			change := &model.TableChangeLog{TableName: scope, Action: model.ChangeAction, ActionName: action, PartnerID: session.PartnerId, CreatedBy: session.Id, RequestID: common.RequestIDFromContext(r.Context())}
+			if err := logChange(r.Context(), db.ChangeLog(), change); err != nil {
+				h.WriteServiceError(w, r, err)
+				return
+			}
+		}
 		inner(w, r)
 	}
+}
+
+func logChange(ctx context.Context, logger port.TableLogger, change *model.TableChangeLog) error {
+	if logger == nil {
+		return fmt.Errorf("change log: %s logs changes but no change log is configured", change.TableName)
+	}
+	return logger.LogChange(ctx, change)
 }

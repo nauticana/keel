@@ -18,6 +18,7 @@ const (
 	QGetForeignKeys    = "get_foreign_keys"
 	QGetFkLookupStyles = "get_fk_lookup_styles"
 	QGetColumnDisplay  = "get_column_display"
+	QGetTableSettings  = "get_table_settings"
 	QGetSequenceUsage  = "get_sequence_usage"
 )
 
@@ -214,6 +215,9 @@ func (r *AbstractRepository) Init(ctx context.Context) error {
 	if err := r.applyColumnDisplay(ctx); err != nil {
 		return err
 	}
+	if err := r.applyTableSettings(ctx); err != nil {
+		return err
+	}
 
 	// Mark the user-account table for partner_user-mediated row scoping.
 	// pgsql.TableServicePgsql.Get / Delete consult this flag and inject
@@ -317,6 +321,20 @@ func (r *AbstractRepository) applyColumnDisplay(ctx context.Context) error {
 			if err := r.checkCurrencyPath(table, col); err != nil {
 				return fmt.Errorf("column_display_attribute %s.%s currency_path %q: %w", table.TableName, col.ColumnName, col.CurrencyPath, err)
 			}
+		}
+	}
+	return nil
+}
+
+// applyTableSettings overlays table_setting rows onto the loaded tables.
+func (r *AbstractRepository) applyTableSettings(ctx context.Context) error {
+	res, err := r.QuerySvc.Query(ctx, QGetTableSettings)
+	if err != nil {
+		return fmt.Errorf("load table settings: %w", err)
+	}
+	for _, rec := range res.Rows {
+		if table := r.TableDefinitions[strings.ToLower(common.AsString(rec[0]))]; table != nil {
+			table.LogChanges = common.AsBool(rec[1])
 		}
 	}
 	return nil

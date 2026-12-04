@@ -161,6 +161,15 @@ CREATE TABLE IF NOT EXISTS column_display_attribute (
     PRIMARY KEY (table_name, column_name)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
+-- Per-table runtime behavior, read when the repository starts. log_changes
+-- records the table's generic writes and table actions through the
+-- configured change log.
+CREATE TABLE IF NOT EXISTS table_setting (
+    table_name                           VARCHAR(63)   NOT NULL,
+    log_changes                          TINYINT(1)    NOT NULL DEFAULT 0,
+    PRIMARY KEY (table_name)
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
 -- Per-table custom actions surfaced as buttons in CRUD UIs. Each row
 -- registers ONE action; the downstream application must also (a) seed
 -- the matching authorization_object + authorization_object_action rows
@@ -635,6 +644,33 @@ CREATE TABLE IF NOT EXISTS partner_signin_network (
     PRIMARY KEY (partner_id, cidr),
     CONSTRAINT partner_signin_networks FOREIGN KEY (partner_id) REFERENCES business_partner(id) ON DELETE CASCADE
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+
+-- Append-only store of the PostgreSQL change log: changes to the tables
+-- whose table_setting has log_changes.
+-- action I=insert, U=update, D=delete, A=table action (named by action_name).
+-- old_data and new_data are JSON objects of the row without its secret
+-- columns. partner_id snapshots the changed row's partner; NULL on tables
+-- without one.
+CREATE TABLE IF NOT EXISTS table_change_log (
+    id                                   BIGINT        NOT NULL,
+    table_name                           VARCHAR(60)   NOT NULL,
+    record_key                           VARCHAR(255) ,
+    action                               CHAR(1)       NOT NULL,
+    action_name                          VARCHAR(60)  ,
+    old_data                             TEXT         ,
+    new_data                             TEXT         ,
+    partner_id                           BIGINT       ,
+    created_by                           BIGINT       ,
+    request_id                           VARCHAR(128) ,
+    created_at                           DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (id),
+    CONSTRAINT partner_change_logs FOREIGN KEY (partner_id) REFERENCES business_partner(id),
+    CONSTRAINT user_change_logs FOREIGN KEY (created_by) REFERENCES user_account(id),
+    CONSTRAINT chk_table_change_log_action CHECK (action IN ('I', 'U', 'D', 'A'))
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
+CREATE INDEX idx_table_change_log_partner ON table_change_log(partner_id, created_at);
+CREATE INDEX idx_table_change_log_record ON table_change_log(table_name, record_key);
+CREATE INDEX idx_table_change_log_actor ON table_change_log(created_by);
 
 -- Background worker registration and heartbeat
 CREATE TABLE IF NOT EXISTS service_registry (

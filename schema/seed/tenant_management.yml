@@ -5,6 +5,7 @@ seeds:
     columns: [id, caption]
     rows:
       - [domain_verification_method, Domain Verification Method]
+      - [change_action, Change Action]
   - table: constant_value
     columns: [constant_id, value, caption]
     rows:
@@ -18,11 +19,21 @@ seeds:
       - [domain_verification_method, GB, Google Business Profile]
       - [domain_verification_method, GW, Google Workspace admin]
       - [domain_verification_method, ME, Microsoft Entra admin]
+      - [change_action, I, Insert]
+      - [change_action, U, Update]
+      - [change_action, D, Delete]
+      - [change_action, A, Action]
   - table: constant_lookup
     columns: [constant_id, table_name, column_name]
     rows:
       - [domain_verification_method, partner_domain_verification, method]
       - [domain_verification_method, partner_domain_challenge, method]
+      - [change_action, table_change_log, action]
+  - table: table_setting
+    columns: [table_name, log_changes]
+    rows:
+      - [partner_user, true]
+      - [business_partner, true]
   - table: user_account_policy
     columns: [id, policy_type, policy_value]
     rows:
@@ -46,6 +57,7 @@ seeds:
       - [240, false, setup, partner_addresses, partner_address, Addresses]
       - [250, false, setup, partner_users, partner_user, Partner Users]
       - [260, false, setup, partner_signin_networks, partner_signin_network, Sign-in Networks]
+      - [270, true, setup, table_change_logs, table_change_log, Change Log]
   - table: column_display_attribute
     columns: [table_name, column_name, display_mode]
     rows:
@@ -57,6 +69,8 @@ seeds:
     columns: [constraint_name, lookup_style, display_column]
     rows:
       - [partner_users, S, "*"]
+      - [partner_change_logs, S, "*"]
+      - [user_change_logs, S, "*"]
       - [user_partners, S, "*"]
       - [partner_addresses, S, "*"]
       - [partner_address_countries, D, caption]
@@ -72,6 +86,7 @@ seeds:
       - [partner_domain_verification, partner_domain_verification]
       - [partner_user, partner_user]
       - [partner_address, partner_address]
+      - [table_change_log, table_change_log]
       - [partner_registration, business_partner]
   - table: rest_api_child
     columns: [api_id, seq, parent_seq, constraint_name]
@@ -106,6 +121,12 @@ seeds:
       - [SECURITY_ADMIN, TABLE, SELECT, business_partner]
       - [SECURITY_ADMIN, TABLE, SELECT, partner_user]
       - [SECURITY_ADMIN, TABLE, INSERT, partner_user]
+      - [SECURITY_ADMIN, PAGE, ACCESS, table_change_logs]
+      - [SECURITY_ADMIN, TABLE, SELECT, table_change_log]
+      - [SECURITY_ADMIN, PAGE, ACCESS, table_settings]
+      - [SECURITY_ADMIN, TABLE, SELECT, table_setting]
+      - [SECURITY_ADMIN, TABLE, INSERT, table_setting]
+      - [SECURITY_ADMIN, TABLE, UPDATE, table_setting]
       - [SECURITY_OPER, PAGE, ACCESS, partner_registrations]
       - [SECURITY_OPER, PAGE, ACCESS, partner_addresses]
       - [SECURITY_OPER, PAGE, ACCESS, partner_users]

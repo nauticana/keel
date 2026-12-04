@@ -30,6 +30,9 @@ type DatabaseRepository interface {
 	// when the principal's kind is unregistered or the auth query is unwired.
 	CheckActionPermission(ctx context.Context, principal model.Principal, authObject, action, scope string) (bool, bool)
 
+	// ChangeLog is the store of table changes; nil when none is configured.
+	ChangeLog() TableLogger
+
 	// ActionGrants reads all of a principal's grants in one query; its Allows
 	// answers exactly as CheckActionPermission does.
 	ActionGrants(ctx context.Context, principal model.Principal) (model.GrantSet, error)

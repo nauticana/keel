@@ -10,6 +10,7 @@ seeds:
     rows:
       - [table_sequence_usage, table_sequence_usage]
       - [application_config_flag, application_config_flag]
+      - [table_setting, table_setting]
   - table: rest_api_child
     columns: [api_id, seq, parent_seq, constraint_name]
     rows:
@@ -31,11 +32,20 @@ seeds:
     rows:
       - [30, false, setup, table_sequence_usages, table_sequence_usage, Table Sequence Usages]
       - [130, false, setup, application_config_flags, application_config_flag, Application Config]
+      - [135, false, setup, table_settings, table_setting, Table Settings]
   - table: column_display_attribute
     columns: [table_name, column_name, display_mode]
     rows:
       - [application_config_flag, needs_restart, R]
       - [application_config_flag, default_value, R]
+  - table: table_setting
+    columns: [table_name, log_changes]
+    rows:
+      - [table_setting, true]
+      - [application_config_value, true]
+      - [authorization_role, true]
+      - [authorization_role_permission, true]
+      - [user_permission, true]
   - table: application_config_flag
     columns: [id, data_type, needs_restart, default_value, description]
     rows:
