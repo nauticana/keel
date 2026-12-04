@@ -286,7 +286,7 @@ func (u *fakeUsers) GetUserByEmail(email string) (*model.UserSession, error) {
 	return nil, user.ErrNoAccount
 }
 
-func (u *fakeUsers) EndMembership(partnerID int64, userID int, _ string) error {
+func (u *fakeUsers) EndMembership(_ context.Context, partnerID int64, _, userID int, _ string) error {
 	if u.endErr != nil {
 		return u.endErr
 	}

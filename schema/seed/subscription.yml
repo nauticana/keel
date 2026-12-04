@@ -136,7 +136,6 @@ seeds:
       - [PARTNER_ADMIN, TABLE, UPDATE, partner_plan_subscription]
       # Partner user
       - [PARTNER_ADMIN, TABLE, SELECT, partner_user]
-      - [PARTNER_ADMIN, TABLE, INSERT, partner_user]
       # Subscription read-only
       - [PARTNER_ADMIN, TABLE, SELECT, subscription_plan]
       - [PARTNER_ADMIN, TABLE, SELECT, subscription_plan_price]

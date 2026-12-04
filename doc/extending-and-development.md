@@ -259,7 +259,7 @@ A role spans partners when its `authorization_role.is_global` is set (`SUPER`, `
 | TABLE | table_change_log | | | S | | | |
 | TABLE | table_setting | | | SIU | | | |
 | TABLE | user_account_policy | | S | SIUD | S | S | |
-| TABLE | partner_user | | | SI | S | S | SI |
+| TABLE | partner_user | | | SI | S | S | S |
 | **Framework** | | | | | | | |
 | PAGE | application_menus | | A | A | A | A | |
 | PAGE | constant_headers | | A | A | | A | |

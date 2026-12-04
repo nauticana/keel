@@ -45,6 +45,11 @@ type memStore struct {
 	history     [][]any                // qAddUserActivity arguments
 	memberSince map[[2]int64]time.Time // {user, partner} → begda, for the membership-end queries
 	failQuery   map[string]error
+	roles       map[int]map[string]bool // open user_permission grants by user
+	scoped      map[string]bool         // partner-scoped roles
+	logChanges  bool                    // user_permission logs changes
+	changeLog   *fakeChangeLog
+	actionRows  map[string][]any // action_token rows by hash: id, user, partner, action, resource key, digest
 	commits     int
 	rollbacks   int
 	nextID      int64
@@ -52,7 +57,8 @@ type memStore struct {
 
 func newMemStore(userIDs ...int) *memStore {
 	m := &memStore{users: map[int]bool{}, cutoffs: map[int]time.Time{}, holds: map[int]bool{}, deleted: map[int]bool{}, failQuery: map[string]error{},
-		accounts: map[int]*account{}, links: map[string]int{}, grants: map[string]string{}, members: map[[2]int64]bool{}, tokens: map[string]*refreshRow{}, policies: map[int64]map[string]int{}, networks: map[int64][]string{}}
+		accounts: map[int]*account{}, links: map[string]int{}, grants: map[string]string{}, members: map[[2]int64]bool{}, tokens: map[string]*refreshRow{}, policies: map[int64]map[string]int{}, networks: map[int64][]string{},
+		roles: map[int]map[string]bool{}, scoped: map[string]bool{}, changeLog: &fakeChangeLog{}}
 	for _, id := range userIDs {
 		m.users[id] = true
 	}
@@ -122,6 +128,7 @@ func (m *memStore) Query(_ context.Context, name string, args ...any) (*model.Qu
 	switch name {
 	case qAddPartnerUser:
 		m.joins = append(m.joins, args)
+		m.members[[2]int64{int64(args[1].(int)), args[0].(int64)}] = true
 	case qCurrentMembershipStart:
 		if start, ok := m.memberSince[[2]int64{int64(args[1].(int)), args[0].(int64)}]; ok {
 			out.Rows = [][]any{{start}}
@@ -242,7 +249,7 @@ func (m *memStore) Query(_ context.Context, name string, args ...any) (*model.Qu
 		k := [2]int64{int64(args[0].(int)), args[1].(int64)}
 		if m.members[k] {
 			delete(m.members, k)
-			out.Rows = [][]any{{args[1]}}
+			out.Rows = [][]any{{fmt.Sprintf("%d/%d/t", args[1], args[0]), fmt.Sprintf(`{"partner_id":%d,"user_id":%d,"endda":null}`, args[1], args[0]), fmt.Sprintf(`{"partner_id":%d,"user_id":%d,"endda":"t"}`, args[1], args[0])}}
 		}
 	case qUserByLogin, qUserByLoginEmail:
 		if m.loginRow != nil {
@@ -265,7 +272,51 @@ func (m *memStore) Query(_ context.Context, name string, args ...any) (*model.Qu
 			out.Rows = append(out.Rows, []any{policy, int32(value)})
 		}
 	case qEndPermissions:
-		m.endedRoles = append(m.endedRoles, args[0].(int))
+		user := args[0].(int)
+		m.endedRoles = append(m.endedRoles, user)
+		for role := range m.roles[user] {
+			out.Rows = append(out.Rows, []any{fmt.Sprintf("%d/%s/t", user, role), fmt.Sprintf(`{"user_id":%d,"role_id":%q,"endda":null}`, user, role), fmt.Sprintf(`{"user_id":%d,"role_id":%q,"endda":"t"}`, user, role)})
+		}
+		delete(m.roles, user)
+	case qPartnerScopedRoles:
+		n := int64(0)
+		for _, r := range args[0].([]string) {
+			if m.scoped[r] {
+				n++
+			}
+		}
+		out.Rows = [][]any{{n}}
+	case "action_token_insert":
+		m.nextID++
+		if m.actionRows == nil {
+			m.actionRows = map[string][]any{}
+		}
+		m.actionRows[args[0].(string)] = []any{m.nextID, args[1], args[2], args[3], args[4], args[5]}
+	case "action_token_claim":
+		if r, ok := m.actionRows[args[0].(string)]; ok && r[3] == args[1] && r[4] == args[2] && r[5] == args[3] {
+			out.Rows = [][]any{r}
+		}
+	case qStaffRoleCheck:
+		out.Rows = [][]any{{m.members[[2]int64{int64(args[1].(int)), args[0].(int64)}], m.scoped[args[2].(string)]}}
+	case qLockStaffMembership:
+		if m.members[[2]int64{int64(args[1].(int)), args[0].(int64)}] {
+			out.Rows = [][]any{{int64(args[1].(int))}}
+		}
+	case qGrantStaffRole:
+		user, role := args[0].(int), args[1].(string)
+		if !m.roles[user][role] {
+			if m.roles[user] == nil {
+				m.roles[user] = map[string]bool{}
+			}
+			m.roles[user][role] = true
+			out.Rows = [][]any{{fmt.Sprintf("%d/%s/t", user, role), fmt.Sprintf(`{"user_id":%d,"role_id":%q}`, user, role)}}
+		}
+	case qRevokeStaffRole:
+		user, role := args[0].(int), args[1].(string)
+		if m.roles[user][role] {
+			delete(m.roles[user], role)
+			out.Rows = [][]any{{fmt.Sprintf("%d/%s/t", user, role), fmt.Sprintf(`{"user_id":%d,"role_id":%q,"endda":null}`, user, role), fmt.Sprintf(`{"user_id":%d,"role_id":%q,"endda":"t"}`, user, role)}}
+		}
 	case qUserById:
 		if m.users[args[0].(int)] {
 			out.Rows = [][]any{{int64(args[0].(int)), "u", "F", "L", "", UserStatusActive, nil, nil, int16(0), nil, int64(0), nil, false}}
@@ -347,6 +398,10 @@ type memRepo struct {
 func (r memRepo) GetQueryService(context.Context, map[string]string) port.QueryService {
 	return r.store
 }
+func (r memRepo) GetTableDefinition(name string) *model.TableDefinition {
+	return &model.TableDefinition{TableName: name, LogChanges: r.store.logChanges}
+}
+func (r memRepo) ChangeLog() port.TableLogger { return r.store.changeLog }
 func (r memRepo) BeginTx(context.Context, map[string]string) (port.TxQueryService, error) {
 	return r.store, nil
 }

@@ -71,7 +71,7 @@ type UserService interface {
 	ExternalSignInMethod(partnerID int64, identity ExternalIdentity) (string, error)
 	// EndMembership ends the user's membership of the partner, ends their role
 	// assignments and revokes their tokens.
-	EndMembership(partnerID int64, userID int, reason string) error
+	EndMembership(ctx context.Context, partnerID int64, actorID, userID int, reason string) error
 	// Account status changes by actorID, each recorded with its reason:
 	// LockAccount and ExpireAccount stop an active account and revoke its
 	// tokens; UnlockAccount restores a locked one, ActivateAccount an expired
@@ -83,6 +83,13 @@ type UserService interface {
 	// Members lists the partner's current members, ids and names only, for a
 	// colleague picker; search filters by name.
 	Members(partnerID int64, search string) ([]Member, error)
+	// Staff lists the partner's current members with their partner-scoped
+	// roles. GrantPartnerRole and RevokePartnerRole change one partner-scoped
+	// role of a current member; actorID may not change their own roles, and
+	// a revoke ends the member's sessions so the role stops at once.
+	Staff(ctx context.Context, partnerID int64) ([]StaffMember, error)
+	GrantPartnerRole(ctx context.Context, partnerID int64, actorID, userID int, roleID string) error
+	RevokePartnerRole(ctx context.Context, partnerID int64, actorID, userID int, roleID string) error
 	ValidateRefreshToken(token string, device SessionDevice) (*model.UserSession, error)
 	// Sessions lists the user's live sign-in sessions; RevokeSession ends one
 	// (ErrSessionNotFound when it is not the user's or already ended).

@@ -40,7 +40,7 @@ func TestEndMembershipEndsRolesAndRevokesSessions(t *testing.T) {
 		token = session.NewRefreshToken
 	}
 
-	if err := svc.EndMembership(11, 7, "left"); err != nil {
+	if err := svc.EndMembership(context.Background(), 11, 8, 7, "left"); err != nil {
 		t.Fatal(err)
 	}
 	if len(store.endedRoles) != 1 || store.endedRoles[0] != 7 {
@@ -56,8 +56,27 @@ func TestEndMembershipEndsRolesAndRevokesSessions(t *testing.T) {
 		t.Fatalf("authorization-server tokens = %v", oauth.users)
 	}
 	for _, c := range [][2]int64{{11, 7}, {12, 7}, {0, 7}, {11, 0}} {
-		if err := svc.EndMembership(c[0], int(c[1]), "again"); !errors.Is(err, ErrNoMembership) {
+		if err := svc.EndMembership(context.Background(), c[0], 8, int(c[1]), "again"); !errors.Is(err, ErrNoMembership) {
 			t.Errorf("EndMembership(%d, %d) = %v", c[0], c[1], err)
+		}
+	}
+}
+
+func TestEndMembershipRecordsTheActor(t *testing.T) {
+	store := memberStore()
+	store.logChanges = true
+	store.roles[7] = map[string]bool{"PARTNER_STAFF": true}
+	svc := newLocalUserService(t, store)
+	if err := svc.EndMembership(context.Background(), 11, 8, 7, "left"); err != nil {
+		t.Fatal(err)
+	}
+	changes := store.changeLog.changes
+	if len(changes) != 2 || changes[0].TableName != "partner_user" || changes[1].TableName != "user_permission" {
+		t.Fatalf("changes %+v", changes)
+	}
+	for _, c := range changes {
+		if c.Action != model.ChangeUpdate || c.PartnerID != 11 || c.CreatedBy != 8 || c.OldData["endda"] != nil || c.NewData["endda"] != "t" {
+			t.Errorf("record %+v", c)
 		}
 	}
 }
@@ -66,7 +85,7 @@ func TestEndMembershipRollsBackOnFailure(t *testing.T) {
 	store := memberStore()
 	store.failQuery[qEndPermissions] = errDatabaseDown
 	svc := newLocalUserService(t, store)
-	if err := svc.EndMembership(11, 7, "left"); !errors.Is(err, errDatabaseDown) {
+	if err := svc.EndMembership(context.Background(), 11, 8, 7, "left"); !errors.Is(err, errDatabaseDown) {
 		t.Fatalf("err = %v", err)
 	}
 	if store.commits != 0 || store.rollbacks != 1 {

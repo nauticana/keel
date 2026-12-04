@@ -95,7 +95,7 @@ func (p *Provisioning) CreateUser(ctx context.Context, partnerID int64, in *SCIM
 		return nil, err
 	}
 	if existing != nil && existing.PartnerId == partnerID && !v.active {
-		if err := p.endMembership(partnerID, userID); err != nil {
+		if err := p.endMembership(ctx, partnerID, userID); err != nil {
 			cleanupErr := p.inTx(ctx, func(tx port.TxQueryService) error {
 				_, cleanupErr := tx.Query(ctx, qDeleteSCIMUser, partnerID, userID)
 				return cleanupErr
@@ -148,7 +148,7 @@ func (p *Provisioning) ReplaceUser(ctx context.Context, partnerID int64, id stri
 		return nil, err
 	}
 	if !v.active {
-		if err := p.endMembership(partnerID, userID); err != nil {
+		if err := p.endMembership(ctx, partnerID, userID); err != nil {
 			return nil, err
 		}
 	}
@@ -176,7 +176,7 @@ func (p *Provisioning) DeleteUser(ctx context.Context, partnerID int64, id strin
 	}
 	userID, _ := strconv.Atoi(current.ID)
 	if current.active() {
-		if err := p.endMembership(partnerID, userID); err != nil {
+		if err := p.endMembership(ctx, partnerID, userID); err != nil {
 			return err
 		}
 	}
@@ -243,8 +243,8 @@ func (p *Provisioning) ListUsers(ctx context.Context, partnerID int64, q SCIMLis
 	return out, nil
 }
 
-func (p *Provisioning) endMembership(partnerID int64, userID int) error {
-	if err := p.Users.EndMembership(partnerID, userID, deactivationReason); err != nil && !errors.Is(err, user.ErrNoMembership) {
+func (p *Provisioning) endMembership(ctx context.Context, partnerID int64, userID int) error {
+	if err := p.Users.EndMembership(ctx, partnerID, 0, userID, deactivationReason); err != nil && !errors.Is(err, user.ErrNoMembership) {
 		return err
 	}
 	return nil

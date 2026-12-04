@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"math/big"
@@ -52,6 +53,8 @@ var (
 	ErrStepUpUnavailable   = errors.New("user: no way to deliver a sign-in code")
 	ErrAccountState        = errors.New("user: the account's status does not allow this")
 	ErrSelfAction          = errors.New("user: an administrator cannot act on their own account")
+	ErrRoleNotPartnerScope = errors.New("user: the role is not a partner-scoped role")
+	ErrNoRoleGrant         = errors.New("user: the member does not hold the role")
 )
 
 // classifyUniqueViolation maps a pgx unique-index error from user_account
@@ -170,6 +173,12 @@ const (
 	qEndMembership               = "end_membership"
 	qMembers                     = "members"
 	qEndPermissions              = "end_permissions"
+	qStaff                       = "staff"
+	qLockStaffMembership         = "lock_staff_membership"
+	qStaffRoleCheck              = "staff_role_check"
+	qPartnerScopedRoles          = "partner_scoped_roles"
+	qGrantStaffRole              = "grant_staff_role"
+	qRevokeStaffRole             = "revoke_staff_role"
 	qRevokeRefreshToken          = "revoke_refresh_token"
 	qRevokeAllRefreshTokensForID = "revoke_all_refresh_tokens_for_user"
 	qLiveSessions                = "live_sessions"
@@ -556,14 +565,75 @@ SELECT u.id, TRIM(CONCAT_WS(' ', u.first_name, u.last_name)) AS name
  LIMIT ?
 `,
 	qEndMembership: `
+WITH changed AS (
 UPDATE partner_user SET endda = CURRENT_TIMESTAMP
  WHERE user_id = ? AND partner_id = ?
    AND begda <= CURRENT_TIMESTAMP AND (endda IS NULL OR endda > CURRENT_TIMESTAMP)
-RETURNING partner_id
+ RETURNING *
+)
+SELECT CONCAT_WS('/', c.partner_id, c.user_id, c.begda),
+       CAST(TO_JSONB(o) AS TEXT), CAST(TO_JSONB(c) AS TEXT)
+  FROM changed c JOIN partner_user o
+    ON o.partner_id = c.partner_id AND o.user_id = c.user_id AND o.begda = c.begda
 `,
 	qEndPermissions: `
+WITH changed AS (
 UPDATE user_permission SET endda = CURRENT_TIMESTAMP
- WHERE user_id = ? AND endda IS NULL
+ WHERE user_id = ? AND (endda IS NULL OR endda > CURRENT_TIMESTAMP)
+ RETURNING *
+)
+SELECT CONCAT_WS('/', c.user_id, c.role_id, c.begda),
+       CAST(TO_JSONB(o) AS TEXT), CAST(TO_JSONB(c) AS TEXT)
+  FROM changed c JOIN user_permission o
+    ON o.user_id = c.user_id AND o.role_id = c.role_id AND o.begda = c.begda
+`,
+	qStaff: `
+SELECT u.id, TRIM(CONCAT_WS(' ', u.first_name, u.last_name)), COALESCE(u.user_email, ''),
+       CAST(COALESCE(JSON_AGG(r.id ORDER BY r.id) FILTER (WHERE r.id IS NOT NULL), CAST('[]' AS JSON)) AS TEXT)
+  FROM partner_user p
+  JOIN user_account u ON u.id = p.user_id
+  LEFT JOIN user_permission g ON g.user_id = u.id AND g.begda <= CURRENT_TIMESTAMP
+                               AND (g.endda IS NULL OR g.endda >= CURRENT_TIMESTAMP)
+  LEFT JOIN authorization_role r ON r.id = g.role_id AND r.partner_scoped = TRUE
+ WHERE p.partner_id = ?
+   AND p.begda <= CURRENT_TIMESTAMP
+   AND (p.endda IS NULL OR p.endda > CURRENT_TIMESTAMP)
+   AND u.status <> '` + UserStatusDeleted + `'
+ GROUP BY u.id, u.first_name, u.last_name, u.user_email
+ ORDER BY 2, 1
+ LIMIT ?
+`,
+	qStaffRoleCheck: `
+SELECT EXISTS (SELECT 1 FROM partner_user
+                WHERE partner_id = ? AND user_id = ?
+                  AND begda <= CURRENT_TIMESTAMP AND (endda IS NULL OR endda > CURRENT_TIMESTAMP)),
+       EXISTS (SELECT 1 FROM authorization_role WHERE id = ? AND partner_scoped = TRUE)
+`,
+	qLockStaffMembership: `
+SELECT user_id FROM partner_user
+ WHERE partner_id = ? AND user_id = ?
+   AND begda <= CURRENT_TIMESTAMP AND (endda IS NULL OR endda > CURRENT_TIMESTAMP)
+ FOR UPDATE
+`,
+	qPartnerScopedRoles: `SELECT COUNT(*) FROM authorization_role WHERE partner_scoped = TRUE AND id = ANY(CAST(? AS TEXT[]))`,
+	qGrantStaffRole: `
+INSERT INTO user_permission (user_id, role_id, begda)
+SELECT ?, ?, CURRENT_TIMESTAMP
+ WHERE NOT EXISTS (SELECT 1 FROM user_permission WHERE user_id = ? AND role_id = ?
+                    AND begda <= CURRENT_TIMESTAMP AND (endda IS NULL OR endda >= CURRENT_TIMESTAMP))
+RETURNING CONCAT_WS('/', user_id, role_id, begda), CAST(TO_JSONB(user_permission) AS TEXT)
+`,
+	qRevokeStaffRole: `
+WITH changed AS (
+UPDATE user_permission SET endda = CURRENT_TIMESTAMP
+ WHERE user_id = ? AND role_id = ? AND begda <= CURRENT_TIMESTAMP
+   AND (endda IS NULL OR endda >= CURRENT_TIMESTAMP)
+ RETURNING *
+)
+SELECT CONCAT_WS('/', c.user_id, c.role_id, c.begda),
+       CAST(TO_JSONB(o) AS TEXT), CAST(TO_JSONB(c) AS TEXT)
+  FROM changed c JOIN user_permission o
+    ON o.user_id = c.user_id AND o.role_id = c.role_id AND o.begda = c.begda
 `,
 	qGetRefreshToken: `
 SELECT t.user_id, U.first_name, U.last_name, U.user_email, U.status, U.twofa_enabled, p.partner_id, U.phone,
@@ -1543,14 +1613,13 @@ func (s *LocalUserService) Members(partnerID int64, search string) ([]Member, er
 // same transaction, ends the user's open role assignments and revokes every
 // refresh and access token. A user belongs to one partner at a time, so
 // nothing else depends on them.
-func (s *LocalUserService) EndMembership(partnerID int64, userID int, reason string) error {
+func (s *LocalUserService) EndMembership(ctx context.Context, partnerID int64, actorID, userID int, reason string) error {
 	if userID <= 0 || partnerID <= 0 {
 		return ErrNoMembership
 	}
 	lock := s.tokenCutoffLock(userID)
 	lock.Lock()
 	defer lock.Unlock()
-	ctx := s.ctx()
 	err := data.InTx(ctx, s.database, LocalUserQueries, func(tx port.TxQueryService) error {
 		ended, err := tx.Query(ctx, qEndMembership, userID, partnerID)
 		if err != nil {
@@ -1559,8 +1628,17 @@ func (s *LocalUserService) EndMembership(partnerID int64, userID int, reason str
 		if len(ended.Rows) == 0 {
 			return ErrNoMembership
 		}
-		if _, err := tx.Query(ctx, qEndPermissions, userID); err != nil {
+		if err := s.logChange(ctx, "partner_user", model.ChangeUpdate, partnerID, actorID, ended.Rows[0]); err != nil {
+			return err
+		}
+		roles, err := tx.Query(ctx, qEndPermissions, userID)
+		if err != nil {
 			return fmt.Errorf("end role assignments: %w", err)
+		}
+		for _, row := range roles.Rows {
+			if err := s.logChange(ctx, "user_permission", model.ChangeUpdate, partnerID, actorID, row); err != nil {
+				return err
+			}
 		}
 		return s.revokeTokensTx(ctx, tx, userID)
 	})
@@ -1569,6 +1647,137 @@ func (s *LocalUserService) EndMembership(partnerID int64, userID int, reason str
 	}
 	return errors.Join(s.revokedTokens(ctx, userID),
 		s.AddUserHistory(userID, 0, "", UserActivityMembershipEnd, UserStatusActive, fmt.Sprintf("partner:%d %s", partnerID, reason)))
+}
+
+func (s *LocalUserService) Staff(ctx context.Context, partnerID int64) ([]StaffMember, error) {
+	if partnerID <= 0 {
+		return nil, ErrNoMembership
+	}
+	res, err := s.queryService.Query(ctx, qStaff, partnerID, config.Config().MaxListPageSize)
+	if err != nil {
+		return nil, fmt.Errorf("staff of partner %d: %w", partnerID, err)
+	}
+	out := make([]StaffMember, 0, len(res.Rows))
+	for _, row := range res.Rows {
+		member := StaffMember{UserID: common.AsInt64(row[0]), Name: common.AsString(row[1]), Email: common.AsString(row[2])}
+		if err := json.Unmarshal([]byte(common.AsString(row[3])), &member.Roles); err != nil {
+			return nil, fmt.Errorf("decode staff roles for user %d: %w", member.UserID, err)
+		}
+		out = append(out, member)
+	}
+	return out, nil
+}
+
+// GrantPartnerRole grants a partner-scoped role to a current member; a role
+// the member already holds is left as is.
+func (s *LocalUserService) GrantPartnerRole(ctx context.Context, partnerID int64, actorID, userID int, roleID string) error {
+	return data.InTx(ctx, s.database, LocalUserQueries, func(tx port.TxQueryService) error {
+		return s.grantPartnerRoleTx(ctx, tx, partnerID, actorID, userID, roleID)
+	})
+}
+
+func (s *LocalUserService) grantPartnerRoleTx(ctx context.Context, tx port.TxQueryService, partnerID int64, actorID, userID int, roleID string) error {
+	if err := s.checkStaffRole(ctx, tx, partnerID, actorID, userID, roleID); err != nil {
+		return err
+	}
+	res, err := tx.Query(ctx, qGrantStaffRole, userID, roleID, userID, roleID)
+	if err != nil || len(res.Rows) == 0 {
+		return err
+	}
+	return s.logChange(ctx, "user_permission", model.ChangeInsert, partnerID, actorID, res.Rows[0])
+}
+
+// RevokePartnerRole ends a member's grant of a partner-scoped role and, in the
+// same transaction, revokes their tokens.
+func (s *LocalUserService) RevokePartnerRole(ctx context.Context, partnerID int64, actorID, userID int, roleID string) error {
+	lock := s.tokenCutoffLock(userID)
+	lock.Lock()
+	defer lock.Unlock()
+	err := data.InTx(ctx, s.database, LocalUserQueries, func(tx port.TxQueryService) error {
+		if err := s.checkStaffRole(ctx, tx, partnerID, actorID, userID, roleID); err != nil {
+			return err
+		}
+		res, err := tx.Query(ctx, qRevokeStaffRole, userID, roleID)
+		if err != nil {
+			return err
+		}
+		if len(res.Rows) == 0 {
+			return ErrNoRoleGrant
+		}
+		if err := s.logChange(ctx, "user_permission", model.ChangeUpdate, partnerID, actorID, res.Rows[0]); err != nil {
+			return err
+		}
+		return s.revokeTokensTx(ctx, tx, userID)
+	})
+	if err != nil {
+		return err
+	}
+	return s.revokedTokens(ctx, userID)
+}
+
+func (s *LocalUserService) checkStaffRole(ctx context.Context, tx port.TxQueryService, partnerID int64, actorID, userID int, roleID string) error {
+	switch {
+	case partnerID <= 0 || userID <= 0:
+		return ErrNoMembership
+	case actorID == userID:
+		return ErrSelfAction
+	case roleID == "":
+		return ErrRoleNotPartnerScope
+	}
+	if member, err := s.lockMembership(ctx, tx, partnerID, userID); err != nil {
+		return err
+	} else if !member {
+		return ErrNoMembership
+	}
+	res, err := tx.Query(ctx, qStaffRoleCheck, partnerID, actorID, roleID)
+	if err != nil {
+		return fmt.Errorf("check staff role: %w", err)
+	}
+	switch {
+	case len(res.Rows) == 0 || !common.AsBool(res.Rows[0][0]):
+		return ErrNoMembership
+	case !common.AsBool(res.Rows[0][1]):
+		return ErrRoleNotPartnerScope
+	}
+	return nil
+}
+
+// lockMembership reports whether userID is a current member of partnerID and
+// locks that membership until tx ends, so a role cannot be granted to a member
+// whose membership, and with it every role, is being ended concurrently.
+func (s *LocalUserService) lockMembership(ctx context.Context, tx port.TxQueryService, partnerID int64, userID int) (bool, error) {
+	res, err := tx.Query(ctx, qLockStaffMembership, partnerID, userID)
+	if err != nil {
+		return false, fmt.Errorf("lock membership: %w", err)
+	}
+	return len(res.Rows) > 0, nil
+}
+
+// logChange hands a row written by named SQL to the change log, before the
+// write commits, when its table logs changes. row is the key, then the old
+// image for an update, then the new image.
+func (s *LocalUserService) logChange(ctx context.Context, tableName, action string, partnerID int64, actorID int, row []any) error {
+	if table := s.database.GetTableDefinition(tableName); table == nil || !table.LogChanges {
+		return nil
+	}
+	logger := s.database.ChangeLog()
+	if logger == nil {
+		return fmt.Errorf("change log: %s logs changes but no change log is configured", tableName)
+	}
+	if len(row) != 2 && len(row) != 3 {
+		return fmt.Errorf("change log: %s returned %d columns, want 2 or 3", tableName, len(row))
+	}
+	change := &model.TableChangeLog{TableName: tableName, RecordKey: common.AsString(row[0]), Action: action,
+		PartnerID: partnerID, CreatedBy: actorID, RequestID: common.RequestIDFromContext(ctx)}
+	if len(row) == 3 {
+		if err := json.Unmarshal([]byte(common.AsString(row[1])), &change.OldData); err != nil {
+			return fmt.Errorf("change log: decode old %s row: %w", tableName, err)
+		}
+	}
+	if err := json.Unmarshal([]byte(common.AsString(row[len(row)-1])), &change.NewData); err != nil {
+		return fmt.Errorf("change log: decode %s row: %w", tableName, err)
+	}
+	return logger.LogChange(ctx, change)
 }
 
 func (s *LocalUserService) RevokeAccessTokens(userID int) error {

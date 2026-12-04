@@ -164,6 +164,7 @@ seeds:
       - [otp_token_ttl, duration, false, '300', OTP token validity window]
       - [social_nonce_ttl, duration, false, '600', Social-login nonce validity]
       - [registration_confirmation_ttl, duration, false, '900', Registration confirmation-code validity]
+      - [staff_invite_ttl, duration, false, '604800', 'Staff invitation link validity (seconds, 1–2592000)']
       - [max_registration_attempts, int, false, '5', Confirmation-code guess cap]
       - [verify_2fa_window, duration, false, '600', 2FA verify rate-limit window]
       - [verify_2fa_per_ip, int, false, '20', 2FA verify attempts per IP]

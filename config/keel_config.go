@@ -126,6 +126,7 @@ const (
 	otp_token_ttl                 = "otp_token_ttl"
 	social_nonce_ttl              = "social_nonce_ttl"
 	registration_confirmation_ttl = "registration_confirmation_ttl"
+	staff_invite_ttl              = "staff_invite_ttl"
 	max_registration_attempts     = "max_registration_attempts"
 	verify_2fa_window             = "verify_2fa_window"
 	verify_2fa_per_ip             = "verify_2fa_per_ip"
@@ -292,6 +293,7 @@ type KeelConfig struct {
 	OTPTokenTTL                 time.Duration // otp_token_ttl                 300                OTP token validity window
 	SocialNonceTTL              time.Duration // social_nonce_ttl              600                Social-login nonce validity
 	RegistrationConfirmationTTL time.Duration // registration_confirmation_ttl 900                Registration confirmation-code validity
+	StaffInviteTTL              time.Duration // staff_invite_ttl              604800             Staff invitation link validity
 	MaxRegistrationAttempts     int           // max_registration_attempts     5                  Confirmation-code guess cap
 	Verify2FAWindow             time.Duration // verify_2fa_window             600                2FA verify rate-limit window
 	Verify2FAPerIP              int           // verify_2fa_per_ip             20                 2FA verify attempts per IP
@@ -455,6 +457,7 @@ func (c *KeelConfig) Apply(m ConfigRows) error {
 	c.OTPTokenTTL = c.Duration(m, otp_token_ttl)
 	c.SocialNonceTTL = c.Duration(m, social_nonce_ttl)
 	c.RegistrationConfirmationTTL = c.Duration(m, registration_confirmation_ttl)
+	c.StaffInviteTTL = c.boundedDuration(m, staff_invite_ttl, 7*24*time.Hour, time.Second, 30*24*time.Hour)
 	c.MaxRegistrationAttempts = c.Int(m, max_registration_attempts)
 	c.Verify2FAWindow = c.Duration(m, verify_2fa_window)
 	c.Verify2FAPerIP = c.Int(m, verify_2fa_per_ip)

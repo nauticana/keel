@@ -32,7 +32,7 @@ var keelTestFlagIDs = []string{
 	nats_max_ack_pending, smtp_dial_timeout, smtp_deadline, quota_cache_ttl,
 	oauth_jwks_cache_ttl, social_jwks_cache_ttl, oauth_state_ttl_seconds,
 	oauth_connect_lease_seconds, oauth_access_token_cache_ttl, otp_token_ttl, social_nonce_ttl,
-	registration_confirmation_ttl, max_registration_attempts,
+	registration_confirmation_ttl, staff_invite_ttl, max_registration_attempts,
 	verify_2fa_window, verify_2fa_per_ip, otp_send_window, otp_send_per_contact, otp_send_per_ip,
 	human_verifier_mode, human_verifier_secret, human_verifier_timeout,
 	human_verifier_min_score, human_verifier_action, human_verifier_hostnames,
@@ -315,7 +315,11 @@ func TestApplyKeel_MaxExportRows(t *testing.T) {
 }
 
 func TestBoundedDurations(t *testing.T) {
-	for id, bad := range map[string][]string{idempotency_window: {"3599", "604801"}, websocket_ticket_ttl: {"4", "301", "-1"}} {
+	for id, bad := range map[string][]string{
+		idempotency_window:   {"3599", "604801"},
+		websocket_ticket_ttl: {"4", "301", "-1"},
+		staff_invite_ttl:     {"2592001", "-1"},
+	} {
 		for _, v := range bad {
 			m := keelRows()
 			m[id] = ConfigRow{Default: v}
@@ -325,7 +329,7 @@ func TestBoundedDurations(t *testing.T) {
 		}
 	}
 	c := &KeelConfig{}
-	if err := c.Apply(keelRows()); err != nil || c.IdempotencyWindow != 24*time.Hour || c.WebSocketTicketTTL != 30*time.Second {
-		t.Fatalf("zero must take the default: %v %v %v", err, c.IdempotencyWindow, c.WebSocketTicketTTL)
+	if err := c.Apply(keelRows()); err != nil || c.IdempotencyWindow != 24*time.Hour || c.WebSocketTicketTTL != 30*time.Second || c.StaffInviteTTL != 7*24*time.Hour {
+		t.Fatalf("zero must take the default: %v %v %v %v", err, c.IdempotencyWindow, c.WebSocketTicketTTL, c.StaffInviteTTL)
 	}
 }
