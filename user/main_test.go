@@ -53,12 +53,13 @@ type memStore struct {
 	commits     int
 	rollbacks   int
 	nextID      int64
+	devices     map[string]map[int]bool // device_token: token → user → is_active
 }
 
 func newMemStore(userIDs ...int) *memStore {
 	m := &memStore{users: map[int]bool{}, cutoffs: map[int]time.Time{}, holds: map[int]bool{}, deleted: map[int]bool{}, failQuery: map[string]error{},
 		accounts: map[int]*account{}, links: map[string]int{}, grants: map[string]string{}, members: map[[2]int64]bool{}, tokens: map[string]*refreshRow{}, policies: map[int64]map[string]int{}, networks: map[int64][]string{},
-		roles: map[int]map[string]bool{}, scoped: map[string]bool{}, changeLog: &fakeChangeLog{}}
+		roles: map[int]map[string]bool{}, devices: map[string]map[int]bool{}, scoped: map[string]bool{}, changeLog: &fakeChangeLog{}}
 	for _, id := range userIDs {
 		m.users[id] = true
 	}
@@ -126,6 +127,18 @@ func (m *memStore) Query(_ context.Context, name string, args ...any) (*model.Qu
 	}
 	out := &model.QueryResult{}
 	switch name {
+	case qInsertDeviceToken:
+		token, user := args[0].(string), args[1].(int)
+		if args[2] != user || args[4] != token {
+			return nil, fmt.Errorf("device token arguments %v", args)
+		}
+		if m.devices[token] == nil {
+			m.devices[token] = map[int]bool{}
+		}
+		for u := range m.devices[token] {
+			m.devices[token][u] = false
+		}
+		m.devices[token][user] = true
 	case qAddPartnerUser:
 		m.joins = append(m.joins, args)
 		m.members[[2]int64{int64(args[1].(int)), args[0].(int64)}] = true

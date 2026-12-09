@@ -368,6 +368,7 @@ CREATE TABLE IF NOT EXISTS device_token (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS device_token_user_token_uq ON device_token(user_id, token);
 CREATE INDEX IF NOT EXISTS idx_device_token_user_active ON device_token(user_id, is_active);
+CREATE INDEX IF NOT EXISTS idx_device_token_token ON device_token(token);
 
 CREATE SEQUENCE IF NOT EXISTS device_token_seq INCREMENT BY 1 START WITH 1;
 INSERT INTO table_sequence_usage (table_name, column_name, sequence_name) VALUES ('device_token', 'id', 'device_token_seq') ON CONFLICT DO NOTHING;

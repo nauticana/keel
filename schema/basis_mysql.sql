@@ -378,6 +378,7 @@ CREATE TABLE IF NOT EXISTS device_token (
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE UNIQUE INDEX device_token_user_token_uq ON device_token(user_id, token);
 CREATE INDEX idx_device_token_user_active ON device_token(user_id, is_active);
+CREATE INDEX idx_device_token_token ON device_token(token);
 
 -- In-app notification inbox, one row per message shown to a user
 CREATE TABLE IF NOT EXISTS user_notification (

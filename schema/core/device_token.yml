@@ -37,6 +37,8 @@ indexes:
     unique: true
   - name: idx_device_token_user_active
     columns: [user_id, is_active]
+  - name: idx_device_token_token
+    columns: [token]
 foreign_keys:
   - name: device_token_users
     columns: [user_id]

@@ -9,6 +9,15 @@
  },
  "migrations": [
   {
+   "version": "v1.3.22",
+   "title": "Device tokens follow the latest account",
+   "tags": [
+    "additive"
+   ],
+   "summary": "Registering a push token deactivates the same token for every other account, so a shared device stops delivering the previous account's notifications.",
+   "body_markdown": "### Changed\n\n- `RegisterDeviceToken` deactivates the token for every other user in the same statement.\n\n### Schema\n\n- New index `idx_device_token_token` on `device_token(token)`."
+  },
+  {
    "version": "v1.3.21",
    "title": "Partner staff roles and invitations",
    "tags": [

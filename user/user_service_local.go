@@ -216,7 +216,6 @@ const (
 
 	// Device-token queries (P-2)
 	qInsertDeviceToken             = "insert_device_token"
-	qReactivateDeviceToken         = "reactivate_device_token"
 	qDeactivateDeviceToken         = "deactivate_device_token"
 	qGetActiveDeviceTokensForUser  = "get_active_device_tokens_for_user"
 	qDeactivateDeviceTokensForUser = "deactivate_device_tokens_for_user"
@@ -777,17 +776,14 @@ UPDATE user_refresh_token
    AND EXISTS (SELECT 1 FROM user_account WHERE id = ? AND single_device_session = TRUE)
 `,
 
-	// --- device_token queries (P-2 push promotion) ---
-
-	// Single-statement upsert (MAJOR 13). The previous two-query
-	// implementation (UPDATE-then-INSERT-if-no-rows) relied on
-	// driver-specific row-count semantics — pgx's UPDATE returns
-	// zero rows even on success unless RETURNING is used, so the
-	// fallback INSERT always fired and surfaced a UNIQUE-violation
-	// error to the caller. ON CONFLICT against the (user_id, token)
-	// unique index does the right thing in one round-trip and is
-	// race-free.
+	// A phone token belongs to whoever registered it last: the CTE
+	// deactivates it for every other account in the same statement.
 	qInsertDeviceToken: `
+WITH released AS (
+UPDATE device_token
+   SET is_active = FALSE, updated_at = CURRENT_TIMESTAMP
+ WHERE token = ? AND user_id <> ? AND is_active
+)
 INSERT INTO device_token
  (id, user_id, platform, token, app_version, device_model, is_active, created_at, updated_at, last_seen_at)
 VALUES
@@ -799,21 +795,6 @@ ON CONFLICT (user_id, token) DO UPDATE
        device_model  = EXCLUDED.device_model,
        updated_at    = CURRENT_TIMESTAMP,
        last_seen_at  = CURRENT_TIMESTAMP
-`,
-
-	// qReactivateDeviceToken is retained as a no-op-friendly alias
-	// in case downstream callers reference it directly. Modern code
-	// should call qInsertDeviceToken — its ON CONFLICT clause makes
-	// it the canonical idempotent upsert.
-	qReactivateDeviceToken: `
-UPDATE device_token
-   SET is_active = TRUE,
-       platform = ?,
-       app_version = ?,
-       device_model = ?,
-       updated_at = CURRENT_TIMESTAMP,
-       last_seen_at = CURRENT_TIMESTAMP
- WHERE user_id = ? AND token = ?
 `,
 
 	qDeactivateDeviceToken: `
@@ -1898,18 +1879,14 @@ func (s *LocalUserService) CreateRefreshToken(session *model.UserSession, device
 	return raw, nil
 }
 
-// RegisterDeviceToken upserts a device_token row for a user. The
-// underlying query is a single INSERT … ON CONFLICT (user_id, token)
-// DO UPDATE — race-free and unaffected by driver-specific UPDATE
-// row-count behaviour (MAJOR 13). Idempotent: the mobile client can
-// call this on every app-launch without creating duplicates and
-// without surfacing a UNIQUE-violation error.
+// RegisterDeviceToken activates token for userID and deactivates it for
+// every other account. Idempotent.
 func (s *LocalUserService) RegisterDeviceToken(userID int, platform, token, appVersion, deviceModel string) error {
 	if userID <= 0 || token == "" {
 		return fmt.Errorf("register device: user id and token are required")
 	}
 	_, err := s.queryService.Query(s.ctx(), qInsertDeviceToken,
-		userID, platform, token, nullIfEmpty(appVersion), nullIfEmpty(deviceModel))
+		token, userID, userID, platform, token, nullIfEmpty(appVersion), nullIfEmpty(deviceModel))
 	return err
 }
 

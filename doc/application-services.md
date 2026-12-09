@@ -182,7 +182,7 @@ Stale tokens (FCM `registration-token-not-registered`, APNs `410 Unregistered` /
 
 ### device_token table
 
-Columns: `id`, `user_id` (FK → user_account), `platform` (`device_platform` domain: I=iOS, A=Android, W=Web), `token` (TEXT — FCM or raw APNs token), `app_version`, `device_model`, `is_active`, `created_at`, `updated_at`, `last_seen_at`. Unique index on `(user_id, token)` to keep re-registration idempotent. `DeleteAccount` cascades to deactivate every token for the user.
+Columns: `id`, `user_id` (FK → user_account), `platform` (`device_platform` domain: I=iOS, A=Android, W=Web), `token` (TEXT — FCM or raw APNs token), `app_version`, `device_model`, `is_active`, `created_at`, `updated_at`, `last_seen_at`. Unique index on `(user_id, token)` keeps re-registration idempotent; registering a token deactivates it for every other user, so a shared device notifies only its latest account. `DeleteAccount` cascades to deactivate every token for the user.
 
 ## Recording Sessions (consent-gated capture)
 
