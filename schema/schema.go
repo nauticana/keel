@@ -8,7 +8,7 @@ import (
 	"sort"
 	"strings"
 
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 // Schema represents the complete parsed schema from YAML files.
@@ -348,6 +348,9 @@ func (s *Schema) GetTable(name string) *Table {
 	return s.tableMap[name]
 }
 
+// maxSequenceUsageName is the VARCHAR size of table_sequence_usage's columns.
+const maxSequenceUsageName = 32
+
 // Validate runs cross-table integrity checks against the parsed schema
 // (P1-51). Errors here used to surface only at psql apply time —
 // validation now fails fast at parse time with a clear message.
@@ -362,9 +365,6 @@ func (s *Schema) GetTable(name string) *Table {
 //   - index columns exist in the table
 //   - constraint / index / FK / check names are unique within a table
 //   - every FK parent is ordered before its child (required by MySQL)
-// maxSequenceUsageName is the VARCHAR size of table_sequence_usage's columns.
-const maxSequenceUsageName = 32
-
 func (s *Schema) Validate() error {
 	position := make(map[string]int, len(s.Tables))
 	for index, table := range s.Tables {

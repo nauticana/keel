@@ -5,7 +5,7 @@ import (
 	"fmt"
 
 	"github.com/nauticana/keel/config"
-	"gopkg.in/yaml.v3"
+	"go.yaml.in/yaml/v4"
 )
 
 //go:embed seed/core.yml
