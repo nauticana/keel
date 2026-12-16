@@ -38,6 +38,8 @@ type DocumentService struct {
 	Policy SeparationPolicy
 	// Hooks are keyed by document type.
 	Hooks map[string]Hooks
+	// DefaultHooks run for a type without an entry in Hooks.
+	DefaultHooks Hooks
 
 	once sync.Once
 	qs   port.QueryService
@@ -46,6 +48,13 @@ type DocumentService struct {
 func (s *DocumentService) query(ctx context.Context) port.QueryService {
 	s.once.Do(func() { s.qs = s.DB.GetQueryService(ctx, queries) })
 	return s.qs
+}
+
+func (s *DocumentService) hooksFor(documentType string) Hooks {
+	if hooks, ok := s.Hooks[documentType]; ok {
+		return hooks
+	}
+	return s.DefaultHooks
 }
 
 func nullableID(id int64) any {
@@ -168,7 +177,7 @@ func (s *DocumentService) insert(ctx context.Context, doc *PartnerDocument, typ 
 				return err
 			}
 		}
-		if stored := s.Hooks[doc.DocumentType].Stored; stored != nil {
+		if stored := s.hooksFor(doc.DocumentType).Stored; stored != nil {
 			return stored(ctx, tx, doc)
 		}
 		return nil
@@ -238,7 +247,7 @@ func (s *DocumentService) Review(ctx context.Context, partnerID, id, reviewerID 
 	if err := s.requireSeparation(ctx, doc, reviewerID); err != nil {
 		return err
 	}
-	hooks := s.Hooks[doc.DocumentType]
+	hooks := s.hooksFor(doc.DocumentType)
 	if approve && hooks.Approve != nil {
 		content, _, err := s.Docs.Read(ctx, doc.ContRepID, doc.DocKey, DataComponent)
 		if err != nil {

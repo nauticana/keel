@@ -473,6 +473,46 @@ func TestHooksArePerType(t *testing.T) {
 	}
 }
 
+func TestDefaultHooksRunForTypesWithoutAnEntry(t *testing.T) {
+	s, store := newService(t)
+	ctx := context.Background()
+	var stored, approved, reviewed []string
+	s.DefaultHooks = Hooks{
+		Stored: func(_ context.Context, _ port.TxQueryService, doc *PartnerDocument) error {
+			stored = append(stored, doc.DocumentType)
+			return nil
+		},
+		Approve: func(_ context.Context, doc *PartnerDocument, _ []byte) error {
+			approved = append(approved, doc.DocumentType)
+			return nil
+		},
+		Reviewed: func(_ context.Context, _ port.TxQueryService, doc *PartnerDocument) error {
+			reviewed = append(reviewed, doc.DocumentType)
+			return nil
+		},
+		Publish: true,
+	}
+	s.Hooks = map[string]Hooks{"logo": {}}
+	if _, err := s.Store(ctx, upload("logo", 0, png)); err != nil {
+		t.Fatal(err)
+	}
+	doc, err := s.Store(ctx, upload("licence", 5, png))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Review(ctx, 7, doc.ID, 9, true, ""); err != nil {
+		t.Fatal(err)
+	}
+	for name, got := range map[string][]string{"stored": stored, "approve": approved, "reviewed": reviewed} {
+		if len(got) != 1 || got[0] != "licence" {
+			t.Errorf("%s ran for %v, want licence only", name, got)
+		}
+	}
+	if len(store.events) != 1 {
+		t.Errorf("events: %v", store.events)
+	}
+}
+
 func TestApproveHookGatesTheApproval(t *testing.T) {
 	s, store := newService(t)
 	ctx := context.Background()

@@ -12,7 +12,7 @@ const (
 	EventRejected = "document.rejected"
 )
 
-// Hooks are an application's steps for documents of one type.
+// Hooks are an application's steps for documents of a type.
 type Hooks struct {
 	// Approve runs before an approval is written, outside any transaction,
 	// with the document's content; an error refuses the approval.

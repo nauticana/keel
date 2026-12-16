@@ -9,6 +9,15 @@
  },
  "migrations": [
   {
+   "version": "v1.3.23",
+   "title": "Default document hooks",
+   "tags": [
+    "additive"
+   ],
+   "summary": "document.DocumentService.DefaultHooks runs for document types without their own Hooks entry, so types added as data need no registration or restart.",
+   "body_markdown": "### Added\n\n- `document.DocumentService.DefaultHooks`: used for a type that has no entry in `Hooks`. An entry, even an empty one, replaces the default; the two are not merged."
+  },
+  {
    "version": "v1.3.22",
    "title": "Device tokens follow the latest account",
    "tags": [
