@@ -480,7 +480,7 @@ func (c *KeelConfig) Apply(m ConfigRows) error {
 	c.WebhookClaimLeaseSeconds = c.Int(m, webhook_claim_lease_seconds)
 	c.DefaultOutboundTimeout = c.Duration(m, default_outbound_timeout)
 	c.SnowflakeStatePersistMs = c.Int64(m, snowflake_state_persist_ms)
-	c.MemoryCacheSweepInterval = c.Duration(m, memory_cache_sweep_interval)
+	c.MemoryCacheSweepInterval = c.boundedDuration(m, memory_cache_sweep_interval, time.Minute, time.Second, 24*time.Hour)
 	c.MemoryCacheMaxEntries = c.Int(m, memory_cache_max_entries)
 	c.DefaultCommissionRateBP = c.Int(m, default_commission_rate_bp)
 	c.CommissionHoldDays = c.Int(m, commission_hold_days)

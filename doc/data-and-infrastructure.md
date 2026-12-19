@@ -669,7 +669,7 @@ It is **not** correct when multiple non-sticky processes serve `/public/otp/send
 
 Rate-limit caps multiply by process count. With the OTP send cap of `3/contact` and 4 instances, an attacker hitting all four can send `12/contact` per window. Still bounded; tune the per-handler cap if a tighter ceiling matters.
 
-The KV half is capped at `memory_cache_max_entries` (default 100000; 0 disables it) and evicts the least-recently-used key once full. Eviction can drop a live rate-limit counter and reset that window — one more reason a multi-instance deploy belongs on Valkey. Lists are uncapped. Tests can inject time with `NewMemoryCacheServiceWithClock`.
+The KV half is capped at `memory_cache_max_entries` (default 100000; 0 disables it) and evicts the least-recently-used key once full. Eviction can drop a live rate-limit counter and reset that window — one more reason a multi-instance deploy belongs on Valkey. Lists are uncapped. Expired keys are swept every `memory_cache_sweep_interval` (default 60 seconds, 1–86400), read once at construction. Tests can inject time with `NewMemoryCacheServiceWithClock`.
 
 ### Typed in-process caches
 

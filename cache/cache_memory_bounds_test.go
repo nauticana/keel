@@ -5,9 +5,11 @@ import (
 	"errors"
 	"strconv"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/nauticana/keel/clock"
+	"github.com/nauticana/keel/config"
 )
 
 func boundedCache(t *testing.T, capacity int) *MemoryCacheService {
@@ -96,6 +98,26 @@ func TestMemoryCache_InjectedClockDrivesExpiry(t *testing.T) {
 	if _, err := c.Get(ctx, "k"); !errors.Is(err, ErrCacheMiss) {
 		t.Errorf("want a miss past the TTL, got %v", err)
 	}
+}
+
+func TestMemoryCache_SweepsWithoutConfig(t *testing.T) {
+	previous := config.Config()
+	config.SetConfig(&config.KeelConfig{})
+	defer config.SetConfig(previous)
+	synctest.Test(t, func(t *testing.T) {
+		c := NewMemoryCacheService()
+		defer c.Close()
+		if err := c.Set(t.Context(), "k", "v", time.Second); err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		c.mu.Lock()
+		defer c.mu.Unlock()
+		if len(c.kv) != 0 {
+			t.Error("expired key survived the default sweep interval")
+		}
+	})
 }
 
 func TestMemoryCache_SweepDropsExpiredNotLive(t *testing.T) {

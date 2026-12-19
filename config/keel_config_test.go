@@ -316,9 +316,10 @@ func TestApplyKeel_MaxExportRows(t *testing.T) {
 
 func TestBoundedDurations(t *testing.T) {
 	for id, bad := range map[string][]string{
-		idempotency_window:   {"3599", "604801"},
-		websocket_ticket_ttl: {"4", "301", "-1"},
-		staff_invite_ttl:     {"2592001", "-1"},
+		idempotency_window:          {"3599", "604801"},
+		websocket_ticket_ttl:        {"4", "301", "-1"},
+		staff_invite_ttl:            {"2592001", "-1"},
+		memory_cache_sweep_interval: {"86401", "-1"},
 	} {
 		for _, v := range bad {
 			m := keelRows()
@@ -329,7 +330,7 @@ func TestBoundedDurations(t *testing.T) {
 		}
 	}
 	c := &KeelConfig{}
-	if err := c.Apply(keelRows()); err != nil || c.IdempotencyWindow != 24*time.Hour || c.WebSocketTicketTTL != 30*time.Second || c.StaffInviteTTL != 7*24*time.Hour {
-		t.Fatalf("zero must take the default: %v %v %v %v", err, c.IdempotencyWindow, c.WebSocketTicketTTL, c.StaffInviteTTL)
+	if err := c.Apply(keelRows()); err != nil || c.IdempotencyWindow != 24*time.Hour || c.WebSocketTicketTTL != 30*time.Second || c.StaffInviteTTL != 7*24*time.Hour || c.MemoryCacheSweepInterval != time.Minute {
+		t.Fatalf("zero must take the default: %v %v %v %v %v", err, c.IdempotencyWindow, c.WebSocketTicketTTL, c.StaffInviteTTL, c.MemoryCacheSweepInterval)
 	}
 }

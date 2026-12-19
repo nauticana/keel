@@ -36,6 +36,10 @@ type ChargeRequest struct {
 	IdempotencyKey     string            // de-dupe key — use the invoice id
 	Description        string            // free-text shown on the provider charge
 	Metadata           map[string]string // forwarded onto the provider charge and surfaced back on its PaymentEvent.Metadata so a webhook can correlate it
+
+	// IncrementalAuthorization asks Authorize for a hold IncrementAuthorization
+	// can raise; Stripe refuses the hold on an account without the feature.
+	IncrementalAuthorization bool
 }
 
 // Stripe metadata limits (https://stripe.com/docs/api/metadata): at most 50
@@ -173,7 +177,9 @@ func (c *StripeChargeClient) confirm(ctx context.Context, req ChargeRequest, man
 	}
 	if manual {
 		form.Set("capture_method", "manual")
-		form.Set("payment_method_options[card][request_incremental_authorization]", "if_available")
+		if req.IncrementalAuthorization {
+			form.Set("payment_method_options[card][request_incremental_authorization]", "if_available")
+		}
 		form.Set("expand[]", "latest_charge")
 	}
 	if req.PaymentMethodToken != "" {

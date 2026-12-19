@@ -9,6 +9,15 @@
  },
  "migrations": [
   {
+   "version": "v1.3.25",
+   "title": "Opt-in incremental authorization",
+   "tags": [
+    "breaking"
+   ],
+   "summary": "Card holds request Stripe incremental authorization only when the caller asks, so accounts without the feature can place holds; the memory cache no longer panics without a sweep interval.",
+   "body_markdown": "### Breaking\n\n- `StripeChargeClient.Authorize` no longer requests incremental authorization by default. Set `ChargeRequest.IncrementalAuthorization` to get a hold that `IncrementAuthorization` can raise; otherwise it returns `ErrIncrementNotSupported`. Stripe refuses a hold that requests it on an account without the feature.\n- `memory_cache_sweep_interval` outside 1 to 86400 seconds fails configuration loading; zero takes the default of 60.\n\n### Fixed\n\n- `cache.NewMemoryCacheServiceWithClock` reads the sweep interval at construction and uses 60 seconds when no configuration is loaded, instead of panicking in the sweeper goroutine."
+  },
+  {
    "version": "v1.3.24",
    "title": "Go 1.27.5 and dependency upgrades",
    "tags": [

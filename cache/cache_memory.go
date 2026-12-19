@@ -77,16 +77,21 @@ func NewMemoryCacheServiceWithClock(timeSource clock.Clock) *MemoryCacheService 
 	if timeSource == nil {
 		timeSource = clock.System{}
 	}
+	cfg := config.Config()
+	interval := cfg.MemoryCacheSweepInterval
+	if interval <= 0 { // no configuration loaded
+		interval = time.Minute
+	}
 	c := &MemoryCacheService{
 		clock:    timeSource,
 		kv:       make(map[string]*list.Element),
 		lru:      list.New(),
-		capacity: config.Config().MemoryCacheMaxEntries,
+		capacity: cfg.MemoryCacheMaxEntries,
 		lists:    make(map[string][]string),
 		pubsub:   make(map[string][]chan string),
 		stop:     make(chan struct{}),
 	}
-	go c.sweepLoop()
+	go c.sweepLoop(interval)
 	return c
 }
 
@@ -137,8 +142,8 @@ func (c *MemoryCacheService) remove(el *list.Element) {
 	c.lru.Remove(el)
 }
 
-func (c *MemoryCacheService) sweepLoop() {
-	t := time.NewTicker(config.Config().MemoryCacheSweepInterval)
+func (c *MemoryCacheService) sweepLoop(interval time.Duration) {
+	t := time.NewTicker(interval)
 	defer t.Stop()
 	for {
 		select {

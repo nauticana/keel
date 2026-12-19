@@ -55,6 +55,18 @@ func TestAuthorize_PlacesManualCaptureHold(t *testing.T) {
 	}
 }
 
+func TestAuthorize_IncrementalAuthorizationIsOptIn(t *testing.T) {
+	for _, incremental := range []bool{false, true} {
+		c, seen := stripeRoutes(t, map[string]route{"POST /payment_intents": {200, `{"id":"pi_1","status":"requires_capture","amount_capturable":100}`}})
+		if _, err := c.Authorize(context.Background(), ChargeRequest{AmountMinor: 100, Currency: "USD", IncrementalAuthorization: incremental}); err != nil {
+			t.Fatal(err)
+		}
+		if got := seen["POST /payment_intents"].Has("payment_method_options[card][request_incremental_authorization]"); got != incremental {
+			t.Errorf("requested = %v, want %v", got, incremental)
+		}
+	}
+}
+
 func TestAuthorize_DeclineCarriesReason(t *testing.T) {
 	c, _ := stripeRoutes(t, map[string]route{"POST /payment_intents": {402, `{"error":{"code":"card_declined","decline_code":"insufficient_funds","message":"Your card has insufficient funds.",
 		"payment_intent":{"id":"pi_1","status":"requires_payment_method"}}}`}})
