@@ -56,6 +56,8 @@ func (r *ReviewResolutionRequest) validate() error {
 
 // ResolveReview records an operator-confirmed provider outcome and leaves
 // failed or returned instructions available for a separate retry or cancel.
+// A failed instruction with outstanding funding can be confirmed paid, for
+// funding the provider paid out on its own schedule.
 func (s *InstructionService) ResolveReview(ctx context.Context, id int64, req ReviewResolutionRequest) (*Instruction, error) {
 	if err := req.validate(); err != nil {
 		return nil, err
@@ -66,7 +68,8 @@ func (s *InstructionService) ResolveReview(ctx context.Context, id int64, req Re
 		if err != nil {
 			return err
 		}
-		if instr.Status != InstructionReview {
+		outstanding := instr.Status == InstructionFailed && instr.fundedLeg() != nil && req.Outcome == ReviewConfirmedPaid
+		if instr.Status != InstructionReview && !outstanding {
 			return fmt.Errorf("%w: instruction %d in state %s", ErrInstructionNotReviewable, id, instr.Status)
 		}
 		if len(instr.Legs) == 0 {

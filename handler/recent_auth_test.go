@@ -58,6 +58,8 @@ func (u *reauthUsers) GetUserById(id int) (*model.UserSession, error) {
 	return &model.UserSession{Id: id, Email: u.email, PhoneNumber: u.phone}, nil
 }
 
+func (u *reauthUsers) CheckDeletable(int) error { return nil }
+
 func (u *reauthUsers) DeleteAccount(int, string) error {
 	u.deleted = true
 	return nil

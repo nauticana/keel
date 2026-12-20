@@ -70,7 +70,7 @@ func TestBaseGrantCatalog_FilteredKind(t *testing.T) {
 	}
 
 	sql := c.Queries()[c.CheckQuery(kind)]
-	for _, want := range []string{"FROM agent_permission p", "p.agent_id = ?", "p.tenant_id = ?"} {
+	for _, want := range []string{"FROM agent_permission p", "p.agent_id = ?", "p.tenant_id = ?", "WHERE requires_second_factor"} {
 		if !strings.Contains(sql, want) {
 			t.Errorf("missing %q in:\n%s", want, sql)
 		}
@@ -80,7 +80,7 @@ func TestBaseGrantCatalog_FilteredKind(t *testing.T) {
 	if err != nil {
 		t.Fatalf("args: %v", err)
 	}
-	if len(args) != 2 || args[0] != "agent-7" || args[1] != int64(42) {
+	if len(args) != 3 || args[0] != "agent-7" || args[1] != int64(42) || args[2] != false {
 		t.Fatalf("unexpected args %v", args)
 	}
 

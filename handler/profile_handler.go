@@ -1,11 +1,13 @@
 package handler
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strings"
 
 	"github.com/nauticana/keel/common"
+	"github.com/nauticana/keel/model"
 	"github.com/nauticana/keel/port"
 )
 
@@ -16,6 +18,8 @@ import (
 type ProfileHandler struct {
 	AbstractHandler
 	Notify port.NotificationSender
+	// Extend, when set, adds application members to the GetProfile answer.
+	Extend func(ctx context.Context, session *model.UserSession, profile map[string]any) error
 }
 
 func (h *ProfileHandler) GetAuthRoutes() map[string]func(w http.ResponseWriter, r *http.Request) {
@@ -51,14 +55,21 @@ func (h *ProfileHandler) GetProfile(w http.ResponseWriter, r *http.Request) {
 		h.WriteError(w, http.StatusInternalServerError, "Server Error", "could not load profile")
 		return
 	}
-	common.WriteJSON(w, http.StatusOK, map[string]any{
+	profile := map[string]any{
 		"firstName":        u.FirstName,
 		"lastName":         u.LastName,
 		"email":            u.Email,
 		"phoneNumber":      u.PhoneNumber,
 		"language":         u.Language,
 		"twoFactorEnabled": u.TwoFactorEnabled,
-	})
+	}
+	if h.Extend != nil {
+		if err := h.Extend(r.Context(), session, profile); err != nil {
+			h.WriteServiceError(w, r, err)
+			return
+		}
+	}
+	common.WriteJSON(w, http.StatusOK, profile)
 }
 
 // POST /user/profile  {firstName, lastName, locale}

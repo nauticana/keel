@@ -62,12 +62,13 @@ func registrationForError(err error) (error, errorRegistration) {
 // registry (errors.Is), else from a *model.AppError, defaulting to 500. The
 // client never sees err.Error(): its detail is the registered message, else the
 // registered sentinel's own text, else the AppError's Message, else the status
-// text. The full cause is logged with the request_id — at warning for 4xx, at
-// error for 5xx.
+// text. Headers carried by a HeaderCarrier in the chain are written first. The
+// full cause is logged with the request_id — at warning for 4xx, at error for 5xx.
 func (h *AbstractHandler) WriteServiceError(w http.ResponseWriter, r *http.Request, err error) {
 	if err == nil {
 		return
 	}
+	writeErrorHeaders(w, err)
 	sentinel, registration := registrationForError(err)
 	status, code, detail := registration.status, registration.code, registration.message
 	if detail == "" {

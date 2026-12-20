@@ -35,7 +35,7 @@ const (
 
 var restQueries = map[string]string{
 	qConstantHeader:   "SELECT id, caption FROM constant_header",
-	qConstantValue:    "SELECT constant_id, value, caption FROM constant_value",
+	qConstantValue:    "SELECT constant_id, value, caption FROM constant_value ORDER BY constant_id, display_order, value",
 	qForeignKeyLookup: "SELECT constraint_name, lookup_style, display_column FROM foreign_key_lookup",
 	qConstantLookup:   "SELECT table_name, column_name, constant_id FROM constant_lookup",
 	qRestApiHeader:    "SELECT id, version, master_table FROM rest_api_header where is_active IS TRUE",
@@ -161,6 +161,7 @@ type RestService struct {
 	cacheMu       sync.RWMutex
 	cacheLoad     singleflight.Group
 	cacheConstant map[string]map[string]string
+	constantOrder map[string][]string
 	cacheTable    map[string]map[string]string
 	cacheMenu     []*ApplicationMenu
 	cacheApis     map[string]any
@@ -426,6 +427,7 @@ func (s *RestService) GetPermission(ctx context.Context, principal model.Princip
 		return nil, fmt.Errorf("permission query service is not initialized")
 	}
 	catalog := s.grants()
+	principal.SecondFactor = principal.SecondFactor || common.SecondFactorPassed(ctx)
 	args, err := catalog.Args(principal)
 	if err != nil {
 		return nil, err
@@ -446,27 +448,28 @@ func (s *RestService) GetPermission(ctx context.Context, principal model.Princip
 	return result, nil
 }
 
-func (s *RestService) GetConstantCache(ctx context.Context) (map[string]map[string]string, error) {
-	result := make(map[string]map[string]string)
+// GetConstantCache returns each constant's captions by value, and its values in
+// display order.
+func (s *RestService) GetConstantCache(ctx context.Context) (map[string]map[string]string, map[string][]string, error) {
+	captions := make(map[string]map[string]string)
+	order := make(map[string][]string)
 	res, err := s.qs.Query(ctx, qConstantHeader)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, row := range res.Rows {
-		id := common.AsString(row[0])
-		result[id] = make(map[string]string)
+		captions[common.AsString(row[0])] = make(map[string]string)
 	}
 	res, err = s.qs.Query(ctx, qConstantValue)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, row := range res.Rows {
-		id := common.AsString(row[0])
-		key := common.AsString(row[1])
-		value := common.AsString(row[2])
-		result[id][key] = value
+		id, value := common.AsString(row[0]), common.AsString(row[1])
+		captions[id][value] = common.AsString(row[2])
+		order[id] = append(order[id], value)
 	}
-	return result, nil
+	return captions, order, nil
 }
 
 func (s *RestService) GetTableCache(ctx context.Context) (map[string]map[string]string, error) {
@@ -590,6 +593,7 @@ func (s *RestService) GetClientCache(ctx context.Context, userId int) (map[strin
 	defer s.cacheMu.RUnlock()
 	return map[string]any{
 		"ConstantCache":    s.cacheConstant,
+		"ConstantOrder":    s.constantOrder,
 		"TableCache":       s.cacheTable,
 		"Apis":             s.cacheApis,
 		"Reports":          s.RestReports,
@@ -618,13 +622,13 @@ func (s *RestService) ensureCacheConstant(ctx context.Context) error {
 		if already {
 			return nil, nil
 		}
-		cache, err := s.GetConstantCache(ctx)
+		cache, order, err := s.GetConstantCache(ctx)
 		if err != nil {
 			return nil, err
 		}
 		s.cacheMu.Lock()
 		if s.cacheConstant == nil {
-			s.cacheConstant = cache
+			s.cacheConstant, s.constantOrder = cache, order
 		}
 		s.cacheMu.Unlock()
 		return nil, nil

@@ -631,6 +631,9 @@ func (h *OTPHandler) finishOTPSignIn(w http.ResponseWriter, r *http.Request, use
 	}
 	session.SignInMethod = user.SignInOTP
 	session.SessionMaxAge = maxAge
+	if h.possessionSecondFactorPending(w, r, session) {
+		return
+	}
 	resp, err := h.SessionTokens(w, r, session)
 	if err != nil {
 		h.WriteServiceError(w, r, err)

@@ -9,13 +9,13 @@ Extension points, repository structure, security expectations, contribution work
 Keel provides a full `UserService` implementation with:
 - **Password auth** with policy enforcement (complexity, expiry, lockout)
 - **JWT** token creation and parsing
-- **2FA (TOTP)** setup, verify, disable, backup codes
+- **2FA (TOTP)** setup confirmed by a code, verify, disable, administrator reset, backup codes
 - **Refresh tokens** with revocation
 - **Trusted devices** with 30-day expiry
 - **OTP authentication** (phone/email) with rate limiting
 - **Social login** (Google, Apple) via `GetOrCreateUserFromSocial` — issuer-and-subject links, linking by Google- or Apple-verified email, atomic account creation, authenticated `LinkSocial`, NULL `passtext` for social-only accounts
 - **Phone-first auth** via `GetOrCreateUserByPhone` — E.164 normalization (libphonenumber), `phone` stored in `user_account.phone` directly (no external-identity shim), `passtext=NULL` on OTP registrations
-- **Session hygiene** — `SetPassword`, `Setup2FA`, `Disable2FA`, `RevokeTrustedDevice` automatically revoke all active refresh tokens; public `LogoutEverywhere(userID)` for explicit "log out of all devices"
+- **Session hygiene** — `SetPassword` and `RevokeTrustedDevice` automatically revoke all active refresh tokens, `Confirm2FA` and `Disable2FA` those of every session but the caller's; public `LogoutEverywhere(userID)` for explicit "log out of all devices"
 - **Single-device policy** — `SetSingleDevicePolicy(userID, on)` primitive; when on, `CreateRefreshToken` revokes all prior tokens on issue (e.g. drivers must be signed in on one device at a time)
 - **Account deletion** — `DeleteAccount(userID, reason)` anonymizes in place, revokes tokens, drops trusted devices, deactivates device tokens, drops external-identity links; App Store / Play Store compliant
 - **Consent capture** — optional `port.ConsentService` called from signup flows; PIPEDA / GDPR audit trail in `consent_policy` + `consent_event` tables
@@ -236,7 +236,7 @@ keel generates each kind's SQL from its `GrantSource`, so effective dating, the 
 
 Non-human principals draw on the *same* roles and matrix below, out of their own assignment table. `IsGlobalRole(ctx, userID int)` stays user-specific: it decides row scoping beside the id used as the row filter, not who is acting.
 
-A role spans partners when its `authorization_role.is_global` is set (`SUPER`, `APP_ADMIN`, `SECURITY_ADMIN`, `SECURITY_OPER`, `BUSINESS_ADMIN`); an application marks its own roles in its seed. A `partner_scoped` role cannot be global. `SUPER` is seeded with every keel action at scope `*`, and an application seeds it for the actions it adds. Creating a partner belongs to `BUSINESS_ADMIN`, the account status actions to `SECURITY_ADMIN`.
+A role spans partners when its `authorization_role.is_global` is set (`SUPER`, `APP_ADMIN`, `SECURITY_ADMIN`, `SECURITY_OPER`, `BUSINESS_ADMIN`); an application marks its own roles in its seed. A `partner_scoped` role cannot be global. A role with `requires_second_factor` grants only to a session that passed a second factor (see Second factor of a session in `authentication.md`). `SUPER` is seeded with every keel action at scope `*`, and an application seeds it for the actions it adds. Creating a partner belongs to `BUSINESS_ADMIN`, the account status actions and `reset-2fa` to `SECURITY_ADMIN`.
 
 | Type | Object | SUPER | APP_ADMIN | SECURITY_ADMIN | SECURITY_OPER | BUSINESS_ADMIN | PARTNER_ADMIN |
 |------|--------|-------|-----------|----------------|---------------|----------------|---------------|
@@ -455,7 +455,7 @@ the relevant `port/` interface file (protocol-level constant).
 for domain enumerations that the **UI** has to render — order status,
 payout provider code, payment method type, country code. Sail reads these
 through `GetClientCache` and auto-renders dropdowns; the Go side reads them
-through `RestService.GetConstantCache`. Always add a `constant_header` row
+through `RestService.GetConstantCache`. `constant_value.display_order` (default 0, ties by value) orders a constant's values; the client cache carries the ordered values as `ConstantOrder` beside the captions in `ConstantCache`. Always add a `constant_header` row
 + `constant_value` rows + a `constant_lookup` row pointing the column at
 the header — never hardcode the dropdown options in TypeScript.
 

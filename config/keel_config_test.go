@@ -17,7 +17,7 @@ var keelTestFlagIDs = []string{
 	oauth_resources, oauth_scopes_supported, oauth_as_mode,
 	oauth_signing_key_secret, oauth_access_token_ttl, oauth_refresh_token_ttl,
 	oauth_code_ttl, oauth_max_pending_clients, oauth_max_auth_redirects, oauth_replace_same_app_grant, oauth_max_grants_per_user, oauth_redirect_hosts, oauth_client_purge_age,
-	api_key_max_per_partner, notify_new_device_signin, stepup_new_device, max_sessions_per_user, outbound_max_redirects,
+	api_key_max_per_partner, notify_new_device_signin, stepup_new_device, second_factor_all_methods, max_sessions_per_user, outbound_max_redirects,
 	outbound_max_rps, outbound_max_pages, outbound_max_items, telephony_max_body_bytes, telephony_signature_tolerance, outbound_max_response_size, trusted_proxy_cidr, request_id_header, nats_url, nats_name,
 	nats_creds_secret, storage_mode, storage_bucket, s3_endpoint, storage_credential_secret, dms_max_bytes, scan_mode, scan_addr, extract_mode, extract_max_bytes, extract_ocr_max_pages,
 	storage_public_base_url, storage_account_url, storage_region, storage_clock_skew, messaging_mode,
@@ -45,7 +45,7 @@ var keelTestFlagIDs = []string{
 	commission_hold_days, agency_payout_min_minor,
 	domain_challenge_ttl, domain_code_ttl, domain_challenge_attempts, domain_challenge_cooldown,
 	domain_recheck_interval, domain_recheck_grace, domain_identity_max_age, domain_verification_label,
-	idempotency_window, websocket_ticket_ttl, signin_handoff_ttl, sso_max_document_size, sso_metadata_max_stale, sso_connection_cache_size,
+	idempotency_window, websocket_ticket_ttl, upload_read_timeout, signin_handoff_ttl, sso_max_document_size, sso_metadata_max_stale, sso_connection_cache_size,
 	scim_max_active_tokens, scim_token_max_days, scim_max_group_members, scim_max_patch_operations,
 }
 
@@ -318,6 +318,7 @@ func TestBoundedDurations(t *testing.T) {
 	for id, bad := range map[string][]string{
 		idempotency_window:          {"3599", "604801"},
 		websocket_ticket_ttl:        {"4", "301", "-1"},
+		upload_read_timeout:         {"3601", "-1"},
 		staff_invite_ttl:            {"2592001", "-1"},
 		memory_cache_sweep_interval: {"86401", "-1"},
 	} {

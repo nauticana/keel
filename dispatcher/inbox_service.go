@@ -23,7 +23,10 @@ const (
 	qInboxMarkAllRead = "inbox_mark_all_read"
 )
 
-var ErrInboxMessageNotFound = errors.New("inbox: message not found")
+var (
+	ErrInboxMessageNotFound = errors.New("inbox: message not found")
+	ErrInboxTxCatalog       = errors.New("inbox: transaction cannot bind the inbox query catalog")
+)
 
 var inboxQueries = map[string]string{
 	qInboxInsert: `
@@ -76,12 +79,27 @@ func (s *InboxService) queries(ctx context.Context) (port.QueryService, error) {
 }
 
 func (s *InboxService) Add(ctx context.Context, userID int, notificationType, title, body string, data map[string]string) (int64, error) {
-	if userID <= 0 || title == "" {
-		return 0, fmt.Errorf("inbox: userID and title required")
-	}
 	qs, err := s.queries(ctx)
 	if err != nil {
 		return 0, err
+	}
+	return s.add(ctx, qs, userID, notificationType, title, body, data)
+}
+
+// AddTx is Add inside the caller's transaction, which must implement
+// port.TxQueryCatalog (ErrInboxTxCatalog otherwise), so the message commits
+// with the change it reports.
+func (s *InboxService) AddTx(ctx context.Context, tx port.TxQueryService, userID int, notificationType, title, body string, data map[string]string) (int64, error) {
+	catalog, ok := tx.(port.TxQueryCatalog)
+	if !ok {
+		return 0, ErrInboxTxCatalog
+	}
+	return s.add(ctx, catalog.QueryService("inbox", inboxQueries), userID, notificationType, title, body, data)
+}
+
+func (s *InboxService) add(ctx context.Context, qs port.QueryService, userID int, notificationType, title, body string, data map[string]string) (int64, error) {
+	if userID <= 0 || title == "" {
+		return 0, fmt.Errorf("inbox: userID and title required")
 	}
 	var dataJSON any
 	if len(data) > 0 {

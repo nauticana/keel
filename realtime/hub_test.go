@@ -163,6 +163,39 @@ func TestHub_RelayAcrossHubs(t *testing.T) {
 	}
 }
 
+func TestHub_RevokeChannel(t *testing.T) {
+	c := cache.NewMemoryCacheService()
+	allow := func(context.Context, int, string) (bool, error) { return true, nil }
+	local, a, b := &Hub{CanSubscribe: allow}, &Hub{Cache: c, CanSubscribe: allow}, &Hub{Cache: c, CanSubscribe: allow}
+	for _, h := range []*Hub{a, b} {
+		if err := h.Run(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, hubs := range map[string][2]*Hub{"local": {local, local}, "relay": {a, b}} {
+		srv := serve(t, hubs[1])
+		revoked, kept := dial(t, srv, 7, ""), dial(t, srv, 8, "")
+		for _, ws := range []*websocket.Conn{revoked, kept} {
+			send(t, ws, frame{Op: "subscribe", Channel: "room:1"})
+			read(t, ws)
+		}
+		if err := hubs[0].RevokeChannel(t.Context(), "room:1", 7); err != nil {
+			t.Fatal(err)
+		}
+		if got := read(t, revoked); got["op"] != "unsubscribed" || got["channel"] != "room:1" || got["reason"] != "revoked" {
+			t.Fatalf("%s: revoked=%v", name, got)
+		}
+		hubs[0].Broadcast("room:1", []byte(`{"n":1}`))
+		if got := read(t, kept); got["channel"] != "room:1" {
+			t.Fatalf("%s: kept=%v", name, got)
+		}
+		_ = revoked.SetReadDeadline(time.Now().Add(100 * time.Millisecond))
+		if _, _, err := revoked.ReadMessage(); err == nil {
+			t.Fatalf("%s: received after revocation", name)
+		}
+	}
+}
+
 func TestHub_OriginCheck(t *testing.T) {
 	saved := config.Config().CORSOrigin
 	config.Config().CORSOrigin = "https://app.example"

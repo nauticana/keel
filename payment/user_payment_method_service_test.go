@@ -89,3 +89,19 @@ func TestRecordFromSetupIntent_NonCardMethods(t *testing.T) {
 		}
 	}
 }
+
+func TestRecordFromSetupIntent_Fingerprint(t *testing.T) {
+	for body, want := range map[string]any{
+		`{"payment_method":{"type":"card","card":{"last4":"4242","fingerprint":"fp_1"}}}`: "fp_1",
+		`{"payment_method":{"type":"card","card":{"last4":"4242"}}}`:                      nil,
+	} {
+		db := &insertRecorder{}
+		s := &UserPaymentMethodService{DB: db, CardClient: &StripeSetupIntentCardClient{Client: cannedStripeGet(body)}}
+		if err := s.RecordFromSetupIntent(context.Background(), 7, ProviderStripe, "seti_1", ""); err != nil {
+			t.Fatal(err)
+		}
+		if got := db.args[len(db.args)-1]; got != want {
+			t.Errorf("%s: provider_fingerprint = %v, want %v", body, got, want)
+		}
+	}
+}

@@ -22,11 +22,15 @@ var (
 
 // UploadService validates an object before writing it and mints short-lived
 // read URLs. The content type is sniffed from the bytes, never taken from the
-// client. With a Scanner the body is buffered (bounded by MaxBytes) and scanned
-// before the write; scan.ErrContentRejected refuses it.
+// client. With a Transform or a Scanner the body is buffered (bounded by
+// MaxBytes); the transformed bytes are what is scanned and written, and
+// scan.ErrContentRejected refuses them.
 type UploadService struct {
-	Storage          ObjectStorage
-	Scanner          scan.ContentScanner
+	Storage ObjectStorage
+	Scanner scan.ContentScanner
+	// Transform rewrites the body, e.g. to strip metadata; it must keep the
+	// media type. Its error refuses the upload.
+	Transform        func(ctx context.Context, mediaType string, content []byte) ([]byte, error)
 	MaxBytes         int64
 	ContentTypes     []string // allowed media types, e.g. "image/png"
 	SignedURLSeconds int
@@ -49,7 +53,7 @@ func (s *UploadService) Upload(ctx context.Context, key string, r io.Reader) (st
 	}
 	body := &cappedReader{r: io.MultiReader(bytes.NewReader(head), r), remaining: s.MaxBytes}
 	var data io.Reader = body
-	if s.Scanner != nil {
+	if s.Scanner != nil || s.Transform != nil {
 		content, err := io.ReadAll(body)
 		if body.exceeded {
 			return "", ErrObjectTooLarge
@@ -57,8 +61,18 @@ func (s *UploadService) Upload(ctx context.Context, key string, r io.Reader) (st
 		if err != nil {
 			return "", fmt.Errorf("storage: read upload: %w", err)
 		}
-		if err := s.Scanner.Scan(ctx, content); err != nil {
-			return "", err
+		if s.Transform != nil {
+			if content, err = s.Transform(ctx, mediaType, content); err != nil {
+				return "", err
+			}
+			if int64(len(content)) > s.MaxBytes {
+				return "", ErrObjectTooLarge
+			}
+		}
+		if s.Scanner != nil {
+			if err := s.Scanner.Scan(ctx, content); err != nil {
+				return "", err
+			}
 		}
 		data = bytes.NewReader(content)
 	}

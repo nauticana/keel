@@ -22,12 +22,16 @@ var (
 )
 
 // Policy deletes the rows of Table whose AgeColumn is older than Window. Child
-// tables must cascade, or be listed earlier with their own policy.
+// tables must cascade, or be listed earlier with their own policy. A table may
+// have several policies, each with its own Window and Hold.
 type Policy struct {
 	Table     string
 	AgeColumn string        // a timestamp column of Table
 	Window    time.Duration // must be positive
 	Batch     int           // rows per DELETE; zero is 500
+	// Hold is an optional SQL condition over Table's columns; rows it matches
+	// are kept. It is trusted SQL and takes no input from a request.
+	Hold string
 }
 
 // query validates the policy against the loaded schema and returns its DELETE.
@@ -58,8 +62,12 @@ func (p Policy) query(db port.DatabaseRepository) (string, error) {
 		keys[i] = key.ColumnName
 	}
 	keyList := strings.Join(keys, ", ")
-	return fmt.Sprintf("DELETE FROM %[1]s WHERE (%[3]s) IN (SELECT * FROM (SELECT %[3]s FROM %[1]s WHERE %[2]s < ? LIMIT ?) AS expired) RETURNING 1",
-		p.Table, p.AgeColumn, keyList), nil
+	held := ""
+	if p.Hold != "" {
+		held = " AND NOT (" + p.Hold + ")"
+	}
+	return fmt.Sprintf("DELETE FROM %[1]s WHERE (%[3]s) IN (SELECT * FROM (SELECT %[3]s FROM %[1]s WHERE %[2]s < ?%[4]s LIMIT ?) AS expired) RETURNING 1",
+		p.Table, p.AgeColumn, keyList, held), nil
 }
 
 func (p Policy) batch() int {

@@ -100,6 +100,7 @@ seeds:
       - [api_key_max_per_partner, int, false, '20', 'Usable API keys a partner may hold; 0 is unbounded']
       - [notify_new_device_signin, bool, false, 'true', Notify the user of a sign-in from a device not seen before]
       - [stepup_new_device, bool, false, 'false', A user without 2FA confirms a new-device sign-in with an emailed code]
+      - [second_factor_all_methods, bool, false, 'false', A user with 2FA passes the second step after a one-time-code or social sign-in too]
       - [max_sessions_per_user, int, false, '0', 'Live sign-in sessions a user may hold, the oldest ending first; 0 is unbounded']
       - [request_id_header, string, false, X-Request-Id, 'Correlation-id header, adopted from trusted proxies and set on every response; empty disables it']
       - [nats_url, string, true, '', NATS server URL]
@@ -201,6 +202,7 @@ seeds:
       - [domain_verification_label, string, false, domain-verification, 'DNS TXT value prefix and HTTP file name of domain verification challenges (lowercase letters, digits, hyphens)']
       - [idempotency_window, duration, false, '86400', 'How long a response is replayed to a request repeating its Idempotency-Key (seconds, 3600 to 604800)']
       - [websocket_ticket_ttl, duration, false, '30', 'Validity of a single-use WebSocket connection ticket (seconds, 5 to 300)']
+      - [upload_read_timeout, duration, false, '60', 'Time allowed to read the body of a StorageHandler upload (seconds, 1 to 3600); 0 = 60']
       - [signin_handoff_ttl, duration, false, '300', Validity of a single-use sign-in handoff or single sign-on test-launch code (seconds)]
       - [sso_max_document_size, int64, false, '1048576', 'Largest identity provider document keel reads: single sign-on callback body, SAML response or SAML metadata (bytes)']
       - [sso_metadata_max_stale, duration, false, '86400', How long cached OpenID Connect discovery keeps serving while the issuer is unreachable (seconds)]
@@ -307,6 +309,7 @@ seeds:
       - [user_action_type, E, Membership End]
       - [user_action_type, T, Expire]
       - [user_action_type, V, Activate]
+      - [user_action_type, R, Second Factor Reset]
       - [email_verification_method, O, Email code]
       - [email_verification_method, R, Registration]
       - [email_verification_method, C, Contact change]
@@ -473,10 +476,23 @@ seeds:
       - [device_token, created_at, R]
       - [device_token, updated_at, U]
       - [user_account, status, I]
+      - [user_account, user_email, I]
+      - [user_account, phone, I]
       - [user_account, passtext, S]
+      - [user_account, passdate, R]
+      - [user_account, login_attempts, R]
+      - [user_account, last_login_attempt, R]
+      - [user_account, lock_time, R]
+      - [user_account, tokens_valid_after, H]
+      - [user_account, deleted_at, R]
       - [user_account, email_verified_at, R]
       - [user_account, email_verification_method, R]
+      - [user_account, twofa_enabled, R]
+      - [user_account, twofa_method, R]
+      - [user_account, twofa_enabled_at, R]
+      - [user_account, twofa_last_step, H]
       - [user_account, twofa_secret, S]
+      - [user_account, twofa_pending_secret, S]
       - [user_account, twofa_backup_codes, S]
   - table: foreign_key_lookup
     columns: [constraint_name, lookup_style, display_column]
@@ -532,6 +548,7 @@ seeds:
       - [SECURITY_ADMIN, USER_ACCOUNT, UNLOCK, user_account]
       - [SECURITY_ADMIN, USER_ACCOUNT, EXPIRE, user_account]
       - [SECURITY_ADMIN, USER_ACCOUNT, ACTIVATE, user_account]
+      - [SECURITY_ADMIN, USER_ACCOUNT, RESET-2FA, user_account]
   - table: authorization_object
     columns: [id, caption]
     rows:
@@ -543,6 +560,7 @@ seeds:
       - [USER_ACCOUNT, UNLOCK, Unlock an account]
       - [USER_ACCOUNT, EXPIRE, Expire an account]
       - [USER_ACCOUNT, ACTIVATE, Activate an account]
+      - [USER_ACCOUNT, RESET-2FA, Remove an account's second factor]
   - table: table_action
     columns: [table_name, action_name, caption, icon, action_kind, record_specific, display_order]
     rows:
@@ -550,6 +568,7 @@ seeds:
       - [user_account, unlock, Unlock, lock_open, P, true, 20]
       - [user_account, expire, Expire, timer_off, P, true, 30]
       - [user_account, activate, Activate, check_circle, P, true, 40]
+      - [user_account, reset-2fa, Reset 2FA, phonelink_erase, P, true, 50]
   - table: table_action_parameter
     columns: [table_name, action_name, seq, param_name, caption, data_type, required]
     rows:
@@ -557,6 +576,7 @@ seeds:
       - [user_account, unlock, 1, note, Note, string, false]
       - [user_account, expire, 1, reason, Reason, string, false]
       - [user_account, activate, 1, note, Note, string, false]
+      - [user_account, reset-2fa, 1, reason, Reason, string, false]
   - table: foreign_key_lookup
     columns: [constraint_name, lookup_style, display_column]
     rows:
@@ -622,6 +642,7 @@ seeds:
       - [SUPER, USER_ACCOUNT, UNLOCK, "*"]
       - [SUPER, USER_ACCOUNT, EXPIRE, "*"]
       - [SUPER, USER_ACCOUNT, ACTIVATE, "*"]
+      - [SUPER, USER_ACCOUNT, RESET-2FA, "*"]
       - [SUPER, TABLE, EXPORT, "*"]
       - [APP_ADMIN, PAGE, ACCESS, authorization_objects]
       - [APP_ADMIN, PAGE, ACCESS, authorization_roles]

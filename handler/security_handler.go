@@ -4,11 +4,13 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"time"
 	"unicode/utf8"
 
 	"github.com/nauticana/keel/cache"
 	"github.com/nauticana/keel/common"
 	"github.com/nauticana/keel/config"
+	"github.com/nauticana/keel/model"
 	"github.com/nauticana/keel/user"
 )
 
@@ -61,6 +63,7 @@ func (h *SecurityHandler) GetPublicRoutes() map[string]func(w http.ResponseWrite
 func (h *SecurityHandler) GetAuthRoutes() map[string]func(w http.ResponseWriter, r *http.Request) {
 	return map[string]func(w http.ResponseWriter, r *http.Request){
 		common.RestPrefix + "/user/2fa/setup":             h.Setup2FA,
+		common.RestPrefix + "/user/2fa/confirm":           h.Confirm2FA,
 		common.RestPrefix + "/user/2fa/verify":            h.Verify2FA,
 		common.RestPrefix + "/user/2fa/disable":           h.Disable2FA,
 		common.RestPrefix + "/user/trusted-device/list":   h.ListTrustedDevices,
@@ -72,9 +75,9 @@ func (h *SecurityHandler) GetAuthRoutes() map[string]func(w http.ResponseWriter,
 	}
 }
 
-// Setup2FA issues a fresh TOTP seed and backup codes. Gated by
-// requireRecentAuth so a stolen JWT cannot silently displace a legitimate
-// authenticator's seed.
+// Setup2FA issues an authenticator secret that Confirm2FA activates. An
+// account with an active authenticator must prove a current code of it; any
+// other account proves recent authentication.
 //
 // POST /api/user/2fa/setup  RecentAuth
 func (h *SecurityHandler) Setup2FA(w http.ResponseWriter, r *http.Request) {
@@ -86,27 +89,78 @@ func (h *SecurityHandler) Setup2FA(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	account, err := h.UserService.GetUserById(session.Id)
+	if err != nil {
+		h.WriteServiceError(w, r, err)
+		return
+	}
+	if account.TwoFactorEnabled {
+		req = RecentAuth{TwoFactorCode: req.TwoFactorCode}
+	}
 	if !h.requireRecentAuth(w, r, session, req) {
 		return
 	}
-
-	secret, qrURI, backupCodes, err := h.UserService.Setup2FA(session.Id)
+	secret, qrURI, err := h.UserService.Setup2FA(session.Id)
 	if err != nil {
-		h.WriteError(w, http.StatusInternalServerError, "Internal Server Error", "failed to set up 2FA")
+		h.WriteServiceError(w, r, err)
 		return
 	}
+	common.WriteJSON(w, http.StatusOK, map[string]any{"secret": secret, "qrUri": qrURI})
+}
 
-	common.WriteJSON(w, http.StatusOK, map[string]any{
-		"secret":      secret,
-		"qrUri":       qrURI,
-		"backupCodes": backupCodes,
-	})
+// Confirm2FA activates the secret Setup2FA issued and answers the new backup
+// codes and an access token of the session, which passed a second factor and
+// is the only one that survives.
+//
+// POST /api/user/2fa/confirm  { "code": "<code of the new secret>" }
+func (h *SecurityHandler) Confirm2FA(w http.ResponseWriter, r *http.Request) {
+	if !h.RequireMethod(w, r, http.MethodPost) {
+		return
+	}
+	var req struct {
+		Code string `json:"code"`
+	}
+	session, ok := h.ReadAuthRequest(w, r, &req)
+	if !ok || !h.RequireFields(w, map[string]string{"code": req.Code}) {
+		return
+	}
+	backupCodes, err := h.UserService.Confirm2FA(session.Id, session.SessionID, req.Code)
+	if err != nil {
+		h.WriteServiceError(w, r, err)
+		return
+	}
+	if backupCodes == nil {
+		h.WriteError(w, http.StatusUnauthorized, "Unauthorized", "invalid 2FA code")
+		return
+	}
+	session.TwoFactorEnabled = true
+	resp, ok := h.secondFactorPassed(w, r, session)
+	if !ok {
+		return
+	}
+	resp["backupCodes"] = backupCodes
+	common.WriteJSON(w, http.StatusOK, resp)
+}
+
+// secondFactorPassed records the second factor on the caller's session and
+// returns the response carrying its new access token.
+func (h *SecurityHandler) secondFactorPassed(w http.ResponseWriter, r *http.Request, session *model.UserSession) (map[string]any, bool) {
+	err := h.UserService.MarkSecondFactor(session)
+	token := ""
+	if err == nil {
+		token, err = h.UserService.CreateJWT(session)
+	}
+	if err != nil {
+		h.WriteServiceError(w, r, err)
+		return nil, false
+	}
+	return map[string]any{"valid": true, "token": token}, true
 }
 
 // Verify2FA is mounted at both /public/2fa/verify (login-time, loginToken
-// present) and /api/user/2fa/verify (setup confirmation, JWT present).
-// The handler dispatches by the presence of LoginToken in the body. Both
-// paths use the canonical body cap via ReadRequest.
+// present) and /api/user/2fa/verify (a signed-in session passing its second
+// factor, answered with a new access token). The handler dispatches by the
+// presence of LoginToken in the body.
 func (h *SecurityHandler) Verify2FA(w http.ResponseWriter, r *http.Request) {
 	if !h.RequireMethod(w, r, http.MethodPost) {
 		return
@@ -168,14 +222,16 @@ func (h *SecurityHandler) Verify2FA(w http.ResponseWriter, r *http.Request) {
 			err = h.UserService.VerifyOTP(userID, user.OTPPurposeStepUp, req.Code)
 			valid = err == nil
 		}
-		if err != nil || !valid {
-			h.WriteError(w, http.StatusUnauthorized, "Unauthorized", "invalid 2FA code")
+		if !h.secondFactorValid(w, r, valid, err) {
 			return
 		}
 
-		if req.TrustDevice && session.TwoFactorEnabled {
-			if secret, err := h.UserService.RegisterTrustedDevice(userID, req.DeviceName); err == nil {
-				DefaultTrustedDeviceCookie.Set(w, secret)
+		if session.TwoFactorEnabled {
+			session.TwoFactorVerifiedAt = time.Now().Unix()
+			if req.TrustDevice {
+				if secret, err := h.UserService.RegisterTrustedDevice(userID, req.DeviceName); err == nil {
+					DefaultTrustedDeviceCookie.Set(w, secret)
+				}
 			}
 		}
 		session.SignInMethod = method
@@ -198,20 +254,31 @@ func (h *SecurityHandler) Verify2FA(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Setup confirmation: caller is authenticated via JWT.
-	userID, ok := h.RequireUser(w, r)
+	session, ok := h.RequireSession(w, r)
 	if !ok {
 		return
 	}
-	valid, err := h.UserService.Verify2FA(userID, req.Code)
-	if err != nil || !valid {
-		h.WriteError(w, http.StatusUnauthorized, "Unauthorized", "invalid 2FA code")
+	valid, err := h.UserService.Verify2FA(session.Id, req.Code)
+	if !h.secondFactorValid(w, r, valid, err) {
 		return
 	}
+	if resp, ok := h.secondFactorPassed(w, r, session); ok {
+		common.WriteJSON(w, http.StatusOK, resp)
+	}
+}
 
-	common.WriteJSON(w, http.StatusOK, map[string]any{
-		"valid": true,
-	})
+// secondFactorValid writes the refusal of a second-factor check: a replayed
+// code and a locked account by their own code, anything else as a wrong code.
+func (h *SecurityHandler) secondFactorValid(w http.ResponseWriter, r *http.Request, valid bool, err error) bool {
+	switch {
+	case errors.Is(err, user.ErrTwoFactorCodeUsed), errors.Is(err, user.ErrAccountUnavailable):
+		h.WriteServiceError(w, r, err)
+	case err != nil || !valid:
+		h.WriteError(w, http.StatusUnauthorized, "Unauthorized", "invalid 2FA code")
+	default:
+		return true
+	}
+	return false
 }
 
 // POST /public/2fa/backup-verify — single-use backup code path.
@@ -249,8 +316,7 @@ func (h *SecurityHandler) VerifyBackupCode(w http.ResponseWriter, r *http.Reques
 	}
 
 	valid, err := h.UserService.VerifyBackupCode(userID, req.Code)
-	if err != nil || !valid {
-		h.WriteError(w, http.StatusUnauthorized, "Unauthorized", "invalid backup code")
+	if !h.secondFactorValid(w, r, valid, err) {
 		return
 	}
 
@@ -261,6 +327,7 @@ func (h *SecurityHandler) VerifyBackupCode(w http.ResponseWriter, r *http.Reques
 	}
 	session.SignInMethod = method
 	session.SessionMaxAge = maxAge
+	session.TwoFactorVerifiedAt = time.Now().Unix()
 
 	menu, err := h.UserService.GetUserMenu(userID)
 	if err != nil {
@@ -278,47 +345,32 @@ func (h *SecurityHandler) VerifyBackupCode(w http.ResponseWriter, r *http.Reques
 	common.WriteJSON(w, http.StatusOK, resp)
 }
 
-// Disable2FA removes the user's TOTP seed and backup codes. Gated by
-// requireRecentAuth: caller must present BOTH the current password and
-// the current 2FA code, since either alone is too weak — losing 2FA is
-// the security-impactful operation, not gaining it.
+// Disable2FA removes the caller's authenticator and backup codes; the
+// caller's session is the only one that survives. It takes a current 2FA code
+// and, as a second proof, the password or a re-authentication code.
 //
-// POST /api/user/2fa/disable
-//
-//	{ "password": "<current>", "code": "<current TOTP>" }
+// POST /api/user/2fa/disable  { "code": "<current TOTP>", "password" | "reauthCode" }
 func (h *SecurityHandler) Disable2FA(w http.ResponseWriter, r *http.Request) {
 	if !h.RequireMethod(w, r, http.MethodPost) {
 		return
 	}
 	var req struct {
-		Password string `json:"password"`
-		Code     string `json:"code"`
+		Code string `json:"code"`
+		RecentAuth
 	}
 	session, ok := h.ReadAuthRequest(w, r, &req)
-	if !ok {
+	if !ok || !h.RequireFields(w, map[string]string{"code": req.Code}) {
 		return
 	}
-	if req.Password == "" || req.Code == "" {
-		h.WriteError(w, http.StatusBadRequest, "Bad Request", "password and code are required")
+	req.TwoFactorCode = ""
+	if !h.requireRecentAuth(w, r, session, req.RecentAuth) || !h.requireRecentAuth(w, r, session, RecentAuth{TwoFactorCode: req.Code}) {
 		return
 	}
-	// Validate both factors. We deliberately call requireRecentAuth twice —
-	// once with each factor — so removing 2FA always requires the union.
-	if !h.requireRecentAuth(w, r, session, RecentAuth{Password: req.Password}) {
-		return
-	}
-	if !h.requireRecentAuth(w, r, session, RecentAuth{TwoFactorCode: req.Code}) {
-		return
-	}
-
-	if err := h.UserService.Disable2FA(session.Id); err != nil {
+	if err := h.UserService.Disable2FA(session.Id, session.SessionID); err != nil {
 		h.WriteError(w, http.StatusInternalServerError, "Internal Server Error", "failed to disable 2FA")
 		return
 	}
-
-	common.WriteJSON(w, http.StatusOK, map[string]string{
-		"message": "2FA disabled",
-	})
+	common.WriteJSON(w, http.StatusOK, map[string]string{"message": "2FA disabled"})
 }
 
 // GET /api/user/trusted-device/list
@@ -436,7 +488,8 @@ func (h *SecurityHandler) LogoutEverywhere(w http.ResponseWriter, r *http.Reques
 //
 // DELETE /api/user/account  RecentAuth plus an optional "reason"
 //
-// A reason over user.MaxHistoryReason characters answers 400 before the
+// A reason over user.MaxHistoryReason characters answers 400 and a refusal of
+// UserService.CheckDeletable its registered status, both before the
 // re-authentication proof is spent; a legal hold answers 409 without naming it.
 func (h *SecurityHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) {
 	if !h.RequireMethod(w, r, http.MethodDelete) {
@@ -454,15 +507,15 @@ func (h *SecurityHandler) DeleteAccount(w http.ResponseWriter, r *http.Request) 
 		h.WriteError(w, http.StatusBadRequest, "Bad Request", user.ErrReasonTooLong.Error())
 		return
 	}
-	if !h.requireRecentAuth(w, r, session, req.RecentAuth) {
-		return
-	}
-	if err := h.UserService.DeleteAccount(session.Id, req.Reason); err != nil {
-		if errors.Is(err, user.ErrLegalHold) {
-			h.WriteError(w, http.StatusConflict, "Conflict", "the account cannot be deleted at this time")
+	err := h.UserService.CheckDeletable(session.Id)
+	if err == nil {
+		if !h.requireRecentAuth(w, r, session, req.RecentAuth) {
 			return
 		}
-		h.WriteError(w, http.StatusInternalServerError, "Internal Server Error", "failed to delete account")
+		err = h.UserService.DeleteAccount(session.Id, req.Reason)
+	}
+	if err != nil {
+		h.WriteServiceError(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)

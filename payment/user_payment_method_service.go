@@ -30,6 +30,9 @@ type SavedCard struct {
 	Brand      string // a card's brand, or a bank account's bank name
 	ExpMonth   int
 	ExpYear    int
+	// Fingerprint identifies the underlying card or account at the provider,
+	// the same for every customer who saved it; empty when not reported.
+	Fingerprint string
 }
 
 // SetupIntentCardClient looks up the card attached to a SetupIntent; ok is
@@ -81,9 +84,9 @@ var userPaymentMethodQueries = map[string]string{
 	qUPMInsert: `
 INSERT INTO user_payment_method
  (id, user_id, method_type, provider, provider_token, last_four, brand,
-  expiry_month, expiry_year, currency, is_default, created_at)
+  expiry_month, expiry_year, currency, provider_fingerprint, is_default, created_at)
 VALUES
- (nextval('user_payment_method_seq'), ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, CURRENT_TIMESTAMP)`,
+ (nextval('user_payment_method_seq'), ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, FALSE, CURRENT_TIMESTAMP)`,
 
 	// Atomic "flip the chosen row to default, clear every other row" —
 	// avoids the racy two-step clear-then-set pattern. The user_id pin
@@ -178,7 +181,7 @@ func (s *UserPaymentMethodService) RecordFromSetupIntent(ctx context.Context, us
 		return fmt.Errorf("query service not available")
 	}
 	if _, err := qs.Query(ctx, qUPMInsert,
-		userID, card.MethodType, provider, setupIntentID, card.Last4, card.Brand, card.ExpMonth, card.ExpYear, common.NullIfEmpty(currency),
+		userID, card.MethodType, provider, setupIntentID, card.Last4, card.Brand, card.ExpMonth, card.ExpYear, common.NullIfEmpty(currency), common.NullIfEmpty(card.Fingerprint),
 	); err != nil {
 		return fmt.Errorf("insert user_payment_method: %w", err)
 	}
@@ -218,12 +221,13 @@ func (c *StripeSetupIntentCardClient) GetSetupIntentCard(ctx context.Context, se
 	}
 	// The type's own object: card brand, last4 and expiry; a bank's bank_name and last4.
 	var d struct {
-		Last4    string `json:"last4"`
-		Brand    string `json:"brand"`
-		BankName string `json:"bank_name"`
-		ExpMonth int    `json:"exp_month"`
-		ExpYear  int    `json:"exp_year"`
-		Wallet   *struct {
+		Fingerprint string `json:"fingerprint"`
+		Last4       string `json:"last4"`
+		Brand       string `json:"brand"`
+		BankName    string `json:"bank_name"`
+		ExpMonth    int    `json:"exp_month"`
+		ExpYear     int    `json:"exp_year"`
+		Wallet      *struct {
 			Type string `json:"type"`
 		} `json:"wallet"`
 	}
@@ -239,11 +243,11 @@ func (c *StripeSetupIntentCardClient) GetSetupIntentCard(ctx context.Context, se
 	switch methodType {
 	case "card":
 	case "us_bank_account", "sepa_debit", "bacs_debit", "au_becs_debit", "acss_debit":
-		return SavedCard{MethodType: MethodTypeBank, Last4: d.Last4, Brand: d.BankName}, true
+		return SavedCard{MethodType: MethodTypeBank, Last4: d.Last4, Brand: d.BankName, Fingerprint: d.Fingerprint}, true
 	default: // link carries no brand or last4; any other type is reported as is so it is never recorded as a card
 		return SavedCard{MethodType: methodType}, true
 	}
-	card := SavedCard{MethodType: MethodTypeCard, Last4: d.Last4, Brand: d.Brand, ExpMonth: d.ExpMonth, ExpYear: d.ExpYear}
+	card := SavedCard{MethodType: MethodTypeCard, Last4: d.Last4, Brand: d.Brand, ExpMonth: d.ExpMonth, ExpYear: d.ExpYear, Fingerprint: d.Fingerprint}
 	if d.Wallet != nil {
 		switch d.Wallet.Type {
 		case "apple_pay":

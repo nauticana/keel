@@ -30,3 +30,10 @@ type InstructionLeg struct {
 	FailureReason     string    `json:"failureReason,omitempty"`
 	CreatedAt         time.Time `json:"createdAt"`
 }
+
+// fundingOutstanding reports a two-step leg whose bank payout failed or was
+// returned while its funding transfer is not fully reversed.
+func (l *InstructionLeg) fundingOutstanding() bool {
+	return (l.Status == LegFailed || l.Status == LegReturned) &&
+		l.FundingID != "" && l.FundingID != l.PayoutID && l.ReversedMinor < l.AmountMinor
+}

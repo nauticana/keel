@@ -5,6 +5,7 @@ import (
 	"errors"
 	"testing"
 
+	"github.com/nauticana/keel/common"
 	"github.com/nauticana/keel/model"
 	"github.com/nauticana/keel/port"
 )
@@ -22,6 +23,7 @@ type grantRows struct {
 type testGrant struct {
 	object, action, lowLimit string
 	bypass                   bool
+	secondFactor             bool // granted by a role flagged requires_second_factor
 }
 
 func (g *grantRows) Query(_ context.Context, name string, args ...any) (*model.QueryResult, error) {
@@ -32,14 +34,17 @@ func (g *grantRows) Query(_ context.Context, name string, args ...any) (*model.Q
 	res := &model.QueryResult{}
 	switch name {
 	case DefaultGrantCatalog.CheckQuery(model.PrincipalUser):
-		object, action, scope := args[0], args[1], args[3]
+		object, action, passed, scope := args[0], args[1], args[3].(bool), args[4]
 		for _, gr := range g.grants {
-			if gr.object == object && gr.action == action && (gr.lowLimit == scope || gr.lowLimit == "*") {
+			if gr.object == object && gr.action == action && (gr.lowLimit == scope || gr.lowLimit == "*") && (passed || !gr.secondFactor) {
 				res.Rows = append(res.Rows, []any{gr.lowLimit, nil, gr.bypass})
 			}
 		}
 	case DefaultGrantCatalog.ReadQuery(model.PrincipalUser):
 		for _, gr := range g.grants {
+			if gr.secondFactor && !args[1].(bool) {
+				continue
+			}
 			row := []any{gr.object, gr.action, gr.lowLimit, nil, gr.bypass}
 			if g.columns > 0 {
 				row = row[:g.columns]
@@ -50,6 +55,30 @@ func (g *grantRows) Query(_ context.Context, name string, args ...any) (*model.Q
 		return nil, errors.New("unexpected query " + name)
 	}
 	return res, nil
+}
+
+// A role flagged requires_second_factor grants only to a principal that passed
+// one, whether the principal says so or the context's session does.
+func TestSecondFactorRoleNeedsSecondFactor(t *testing.T) {
+	repo := &AbstractRepository{AuthQuery: &grantRows{grants: []testGrant{{object: "PAYOUT", action: "APPROVE", lowLimit: "*", secondFactor: true}}}}
+	plain, passed := context.Background(), context.WithValue(context.Background(), common.SecondFactor, true)
+	for name, tc := range map[string]struct {
+		ctx       context.Context
+		principal model.Principal
+		want      bool
+	}{
+		"no second factor": {plain, model.UserPrincipal(7), false},
+		"session passed":   {passed, model.UserPrincipal(7), true},
+		"principal passed": {plain, model.Principal{Kind: model.PrincipalUser, ID: 7, SecondFactor: true}, true},
+	} {
+		if got, _ := repo.CheckActionPermission(tc.ctx, tc.principal, "PAYOUT", "APPROVE", "x"); got != tc.want {
+			t.Errorf("%s: check = %v, want %v", name, got, tc.want)
+		}
+		grants, err := repo.ActionGrants(tc.ctx, tc.principal)
+		if got, _ := grants.Allows("PAYOUT", "APPROVE", "x"); err != nil || got != tc.want {
+			t.Errorf("%s: grants = %v (%v), want %v", name, got, err, tc.want)
+		}
+	}
 }
 
 func TestActionGrantsMatchesCheckActionPermission(t *testing.T) {

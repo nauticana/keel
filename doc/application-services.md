@@ -68,6 +68,7 @@ The MCP server layer (transports, tool/resource registry, response envelopes, te
 - `FairSlotLimiter` — a weighted semaphore with one FIFO per partner served round-robin, so no partner monopolizes capacity and a large request cannot starve behind small ones. Cancellation never leaks a slot.
 - `LocalRateLimiter` — per-partner and fleet token buckets per named lane; drained buckets are never evicted, so a partner cannot reset its own limit by churning keys.
 - `DistributedRateLimiter` — the same lanes as fixed windows shared across replicas. Partner and fleet are charged as **one all-or-nothing** `Admit`, so a fleet refusal never leaves a partner increment behind. Concurrent callers on a hot key coalesce into one charge; a batch that does not fit is charged to the exact boundary, and a window seen full is refused locally until it rolls. Store errors or a `StoreTimeout` degrade to epoch-aligned local windows carrying `FallbackFraction` of each limit, rounded up (fleet-wide overshoot ≤ replicas × rounded local limit), counted as `limiter_store_outages_total`; one probe per `RecoveryProbe` restores shared admission. Both counters of a lane share the `{prefix:lane}` hash tag an atomic charge needs on Redis Cluster.
+- `Attempts{Cache, Window, Max, Scope}.Take(ctx, subject)` — a per-subject attempt cap (a code tried per address, a form sent per user): `Max` attempts in a `Window` that starts at the subject's first attempt, then a `LimitError` whose `After` is `Window`. A cache error is returned, so the caller refuses the attempt.
 - `LimitError{Err, Scope, After}` — every rejection; it satisfies `port.RetryAfterError` and `handler.HeaderCarrier`, so `Retry-After` reaches the client through `handler.JSON`.
 
 ```go
@@ -275,6 +276,7 @@ The socket lives under `/public` so the SSO middleware does not gate the handsha
 |---|---|---|
 | client → server | `{"op":"subscribe","channel":"order:42"}` | join a channel; answered by `{"op":"subscribed","channel":…}` or `{"op":"error","channel":…,"reason":"forbidden"}` |
 | client → server | `{"op":"unsubscribe","channel":"order:42"}` | leave; answered by `{"op":"unsubscribed",…}` |
+| server → client | `{"op":"unsubscribed","channel":"order:42","reason":"revoked"}` | the server ended the subscription (`RevokeChannel`) |
 | client → server | anything else | passed to `OnMessage` unchanged |
 | server → client | `{"channel":"order:42","data":{…}}` | a `Broadcast` / `PublishChannel` payload |
 | server → client | `{…}` | a `SendToUser` / `PublishUser` payload, delivered raw |
@@ -285,6 +287,7 @@ Channel names are opaque strings to keel; choose them per aggregate (`order:42`,
 
 - From the process that holds the hub: `hub.SendToUser(userID, payload)` and `hub.Broadcast(channel, payload)`. With `Cache` set both go through the relay so every pod delivers to its own sockets; without it they reach local sockets only, and `SendToUser` errors when the user is not connected.
 - From a worker or any other process: `realtime.PublishUser(ctx, cacheSvc, userID, payload)` and `realtime.PublishChannel(ctx, cacheSvc, channel, payload)`. Relay delivery is fire-and-forget; a user with no live socket is not an error, so keep a REST read path for state a client may have missed.
+- Ending a subscription: `CanSubscribe` is asked once, at subscribe. When a user loses access to a channel, commit that change and then call `hub.RevokeChannel(ctx, channel, userID)` (or `realtime.RevokeChannel(ctx, cacheSvc, channel, userID)` from a process without sockets); every pod drops that user's subscriptions to the channel. Through the relay it is fire-and-forget, like delivery.
 - As a notification channel: `notif.Register(realtime.NotificationChannel, &realtime.UserDispatcher{Cache: cacheSvc})` delivers `{"op":"notification","type","title","body","data"}` to the recipient's sockets. A channel that implements `port.TypedMessageDispatcher` (this one and `InboxService`) receives `req.Type`.
 
 ### What the downstream owns
@@ -350,7 +353,7 @@ Unknown channel returns a typed error so callers can distinguish "channel not co
 
 ### `dispatcher.InboxService` — in-app inbox
 
-Persists messages in `user_notification` and implements `port.NotificationInbox` (`Add`, `List`, `MarkRead`, `MarkAllRead`). Registered as a channel it stores `req.Type` as `notification_type`, a code of the `notification_type` domain that consumers [extend](data-and-infrastructure.md#extending-a-keel-code-domain):
+Persists messages in `user_notification` and implements `port.NotificationInbox` (`Add`, `List`, `MarkRead`, `MarkAllRead`). `AddTx(ctx, tx, …)` is `Add` inside the caller's transaction, so a message commits with the change it reports; the transaction must implement `port.TxQueryCatalog` (`ErrInboxTxCatalog` otherwise). Registered as a channel it stores `req.Type` as `notification_type`, a code of the `notification_type` domain that consumers [extend](data-and-infrastructure.md#extending-a-keel-code-domain):
 
 ```go
 inbox := &dispatcher.InboxService{DB: db}

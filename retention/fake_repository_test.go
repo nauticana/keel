@@ -2,6 +2,7 @@ package retention
 
 import (
 	"context"
+	"strings"
 	"time"
 
 	"github.com/nauticana/keel/model"
@@ -29,7 +30,8 @@ func (f *fakeRepository) GetQueryService(_ context.Context, queries map[string]s
 
 func (f *fakeRepository) GenID() int64 { return 0 }
 
-func (f *fakeRepository) Query(_ context.Context, table string, args ...any) (*model.QueryResult, error) {
+func (f *fakeRepository) Query(_ context.Context, name string, args ...any) (*model.QueryResult, error) {
+	table, _, _ := strings.Cut(name, "#")
 	f.calls++
 	if err := f.fail[table]; err != nil {
 		return nil, err

@@ -20,20 +20,25 @@ import (
 // session.Subject / session.Issuer / session.ExpiresAt /
 // session.IssuedAt continues to work.
 type UserSession struct {
-	Id                int    `json:"id"`
-	Subject           string `json:"-"`
-	Issuer            string `json:"-"`
-	Email             string `json:"Email"`
-	PartnerId         int64  `json:"PartnerId"`
-	FirstName         string `json:"FirstName"`
-	LastName          string `json:"LastName"`
-	PhoneNumber       string `json:"PhoneNumber"`
-	Language          string `json:"Language"`
-	Status            string `json:"Status"`
-	TwoFactorEnabled  bool   `json:"TwoFactorEnabled,omitempty"`
-	TwoFactorMethod   string `json:"TwoFactorMethod,omitempty"`
-	TwoFactorVerified bool   `json:"TwoFactorVerified,omitempty"`
-	Provider          string
+	Id               int    `json:"id"`
+	Subject          string `json:"-"`
+	Issuer           string `json:"-"`
+	Email            string `json:"Email"`
+	PartnerId        int64  `json:"PartnerId"`
+	FirstName        string `json:"FirstName"`
+	LastName         string `json:"LastName"`
+	PhoneNumber      string `json:"PhoneNumber"`
+	Language         string `json:"Language"`
+	Status           string `json:"Status"`
+	TwoFactorEnabled bool   `json:"TwoFactorEnabled,omitempty"`
+	TwoFactorMethod  string `json:"TwoFactorMethod,omitempty"`
+	// TwoFactorVerifiedAt is when the sign-in session passed a second factor
+	// (unix seconds); zero when it has not.
+	TwoFactorVerifiedAt int64 `json:"TwoFactorVerifiedAt,omitempty"`
+	// SecondFactorRequired: when the token was minted the user held a role
+	// flagged requires_second_factor. Enforcement reads the roles, not this.
+	SecondFactorRequired bool `json:"SecondFactorRequired,omitempty"`
+	Provider             string
 	// SignInMethod is how the session signed in (constant sign_in_method);
 	// the login handler sets it before minting tokens.
 	SignInMethod string `json:"-"`

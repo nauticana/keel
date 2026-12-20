@@ -206,6 +206,7 @@ func (p *StripeConnectProvider) RequestInstantPayout(ctx context.Context, in Ins
 	payoutForm.Set("currency", strings.ToLower(in.Currency))
 	payoutForm.Set("method", "instant")
 	payoutForm.Set("metadata[transfer_id]", transfer.ID)
+	payoutForm.Set("metadata[idempotency_key]", in.IdempotencyKey)
 
 	var payout stripeConnectPayoutResp
 	if err := p.doForm(ctx, "/v1/payouts", payoutForm, in.IdempotencyKey+"-po", in.ProviderAccountID, &payout); err != nil {
@@ -285,7 +286,7 @@ func (p *StripeConnectProvider) ResumePayout(ctx context.Context, in InstantPayo
 	// Reconcile first — a payout that already exists is returned even if
 	// the funding was later reversed (reversal subtracts from the balance;
 	// it does not un-create the payout, and the ledger must learn its id).
-	if res, found, err := p.findPayoutByTransfer(ctx, in.ProviderAccountID, fundingID); err != nil {
+	if res, found, err := p.findPayoutByTransfer(ctx, in.ProviderAccountID, fundingID, in.IdempotencyKey); err != nil {
 		return nil, err
 	} else if found {
 		return res, nil
@@ -299,6 +300,7 @@ func (p *StripeConnectProvider) ResumePayout(ctx context.Context, in InstantPayo
 	payoutForm.Set("currency", strings.ToLower(in.Currency))
 	payoutForm.Set("method", "instant")
 	payoutForm.Set("metadata[transfer_id]", fundingID)
+	payoutForm.Set("metadata[idempotency_key]", in.IdempotencyKey)
 
 	var payout stripeConnectPayoutResp
 	if err := p.doForm(ctx, "/v1/payouts", payoutForm, in.IdempotencyKey+"-po", in.ProviderAccountID, &payout); err != nil {
@@ -320,8 +322,9 @@ func (p *StripeConnectProvider) ResumePayout(ctx context.Context, in InstantPayo
 
 // findPayoutByTransfer pages GET /v1/payouts (cursor: starting_after
 // while has_more) looking for metadata transfer_id — a payout older
-// than the newest page must still be found, never recreated.
-func (p *StripeConnectProvider) findPayoutByTransfer(ctx context.Context, accountID, fundingID string) (*InstantPayoutResult, bool, error) {
+// than the newest page must still be found, never recreated. A payout
+// made under another idempotency key is an earlier attempt and is skipped.
+func (p *StripeConnectProvider) findPayoutByTransfer(ctx context.Context, accountID, fundingID, idempotencyKey string) (*InstantPayoutResult, bool, error) {
 	after := ""
 	for {
 		path := "/v1/payouts?limit=100"
@@ -340,7 +343,7 @@ func (p *StripeConnectProvider) findPayoutByTransfer(ctx context.Context, accoun
 			return nil, false, fmt.Errorf("stripe connect resume payout: payout lookup: %w", err)
 		}
 		for _, po := range page.Data {
-			if po.Metadata["transfer_id"] == fundingID {
+			if key := po.Metadata["idempotency_key"]; po.Metadata["transfer_id"] == fundingID && (key == "" || key == idempotencyKey) {
 				return &InstantPayoutResult{
 					ProviderPayoutID:  stripePayoutRef(accountID, po.ID),
 					ProviderFundingID: fundingID,
@@ -644,7 +647,22 @@ func mapStripeEvent(name string, fullyActivated bool) (PayoutWebhookEventType, b
 
 var _ PayoutProvider = (*StripeConnectProvider)(nil)
 
-// createAccount creates the Express account a first onboarding links.
+// stripeManualPayouts stops Stripe paying a connected balance out on its own
+// schedule, which would pay funds the instruction records as failed.
+const stripeManualPayouts = "settings[payouts][schedule][interval]"
+
+// SetManualPayouts moves an existing connected account to manual payouts.
+func (p *StripeConnectProvider) SetManualPayouts(ctx context.Context, accountID string) error {
+	if accountID == "" {
+		return fmt.Errorf("stripe connect: account id is required")
+	}
+	if err := p.postForm(ctx, "/v1/accounts/"+url.PathEscape(accountID), url.Values{stripeManualPayouts: {"manual"}}, nil); err != nil {
+		return fmt.Errorf("stripe connect set manual payouts: %w", err)
+	}
+	return nil
+}
+
+// createAccount creates the Express account a first onboarding links, on manual payouts.
 func (p *StripeConnectProvider) createAccount(ctx context.Context, in StartOnboardingInput) (string, error) {
 	if in.Email == "" {
 		return "", fmt.Errorf("stripe connect: Email required for Express account creation")
@@ -657,6 +675,7 @@ func (p *StripeConnectProvider) createAccount(ctx context.Context, in StartOnboa
 	createForm.Set("country", strings.ToUpper(in.CountryCode))
 	createForm.Set("email", in.Email)
 	createForm.Set("business_type", "individual")
+	createForm.Set(stripeManualPayouts, "manual")
 	if in.Currency != "" {
 		createForm.Set("default_currency", strings.ToLower(in.Currency))
 	}

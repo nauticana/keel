@@ -21,6 +21,7 @@ const (
 	qComplete     = "keel_idempotency_complete"
 	qUnknown      = "keel_idempotency_unknown"
 	qRelease      = "keel_idempotency_release"
+	qPurge        = "keel_idempotency_purge"
 )
 
 const (
@@ -189,6 +190,23 @@ func (l *AbstractDatabaseLedger) markUnknown(ctx context.Context, key, fence str
 
 func (l *AbstractDatabaseLedger) release(ctx context.Context, key, fence string) error {
 	return l.update(ctx, key, fence, qRelease, key, fence)
+}
+
+// purge deletes completed keys that start with prefix and were last written
+// more than olderThan ago by the database clock.
+func (l *AbstractDatabaseLedger) purge(ctx context.Context, prefix string, olderThan time.Duration) (int, error) {
+	if prefix == "" || olderThan <= 0 {
+		return 0, fmt.Errorf("idempotency: purge needs a key prefix and a positive age")
+	}
+	qs, err := l.query(ctx)
+	if err != nil {
+		return 0, err
+	}
+	res, err := qs.Query(ctx, qPurge, prefix, olderThan.Seconds())
+	if err != nil {
+		return 0, err
+	}
+	return len(res.Rows), nil
 }
 
 func (l *AbstractDatabaseLedger) update(ctx context.Context, key, fence, name string, args ...any) error {

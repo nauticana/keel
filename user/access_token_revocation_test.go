@@ -123,7 +123,7 @@ func TestDeleteAccountRunsOnDeletedInTheTransaction(t *testing.T) {
 	store := newMemStore(14, 15)
 	s := newLocalUserService(t, store)
 	var got int64
-	s.OnDeleted = func(_ context.Context, tx port.TxQueryService, userID int64) error {
+	s.OnDeleted = []func(context.Context, port.TxQueryService, int64) error{func(_ context.Context, tx port.TxQueryService, userID int64) error {
 		if tx == nil {
 			t.Error("OnDeleted runs without the deletion transaction")
 		}
@@ -132,7 +132,7 @@ func TestDeleteAccountRunsOnDeletedInTheTransaction(t *testing.T) {
 			return errDatabaseDown
 		}
 		return nil
-	}
+	}}
 	if err := s.DeleteAccount(14, "requested"); err != nil || got != 14 || store.commits != 1 {
 		t.Fatalf("err=%v user=%d commits=%d", err, got, store.commits)
 	}

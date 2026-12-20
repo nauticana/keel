@@ -15,6 +15,7 @@ func init() {
 	RegisterErrorMessage(payout.ErrInstructionNotFound, http.StatusNotFound, "payout_instruction_not_found", "Payout instruction not found")
 	RegisterErrorMessage(payout.ErrInstructionNotCancellable, http.StatusConflict, "payout_instruction_not_cancellable", "The payout instruction cannot be cancelled in its current state")
 	RegisterErrorMessage(payout.ErrInstructionNotRetryable, http.StatusConflict, "payout_instruction_not_retryable", "The payout instruction cannot be retried in its current state")
+	RegisterErrorMessage(payout.ErrFundingOutstanding, http.StatusConflict, "payout_funding_outstanding", "The failed payout's funding is still in the payee's provider account: retry the payout, reverse the funding or confirm it paid")
 	RegisterErrorMessage(payout.ErrInstructionNotReviewable, http.StatusConflict, "payout_instruction_not_reviewable", "The payout instruction is not in manual review")
 	RegisterErrorMessage(payout.ErrInvalidReviewResolution, http.StatusBadRequest, "invalid_payout_review_resolution", "The resolution is not valid for this payout: check the outcome, note, provider reference and reversed amount")
 	RegisterErrorMessage(payout.ErrReversalExceedsLeg, http.StatusBadRequest, "payout_reversal_exceeds_leg", "The reversed amount exceeds the payout amount")

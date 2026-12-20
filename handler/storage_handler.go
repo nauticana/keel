@@ -4,8 +4,10 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"time"
 
 	"github.com/nauticana/keel/common"
+	"github.com/nauticana/keel/config"
 	"github.com/nauticana/keel/model"
 	"github.com/nauticana/keel/storage"
 )
@@ -19,10 +21,13 @@ func init() {
 
 // StorageHandler is the HTTP surface over storage.UploadService. The app
 // injects where an upload lands and which object a preview request may read;
-// both hooks authorize the caller and return a *model.AppError to refuse.
+// the hooks authorize the caller and return a *model.AppError to refuse.
 type StorageHandler struct {
 	AbstractHandler
 	Uploads *storage.UploadService
+	// Authorize, when set, runs before the upload body is read; it must decide
+	// from the session and the URL only.
+	Authorize func(ctx context.Context, session *model.UserSession, r *http.Request) error
 	// UploadKey returns the full object key for an upload; filename is sanitized.
 	UploadKey func(ctx context.Context, session *model.UserSession, r *http.Request, filename string) (string, error)
 	// PreviewKey returns the object key the request may read.
@@ -42,6 +47,16 @@ func (h *StorageHandler) Upload(w http.ResponseWriter, r *http.Request) {
 	if h.Uploads == nil || h.UploadKey == nil {
 		h.WriteRequestError(r, w, http.StatusInternalServerError, "Internal Server Error", "upload handler not configured")
 		return
+	}
+	if h.Authorize != nil {
+		if err := h.Authorize(r.Context(), session, r); err != nil {
+			h.WriteServiceError(w, r, err)
+			return
+		}
+	}
+	deadline := time.Now().Add(config.Config().UploadReadTimeout)
+	if err := http.NewResponseController(w).SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) && h.Journal != nil {
+		h.Journal.Warning("upload read deadline: " + err.Error())
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, h.Uploads.MaxBytes+multipartFramingAllowance)
 	file, header, err := r.FormFile("file")

@@ -52,6 +52,10 @@ columns:
   - name: twofa_secret
     type: VARCHAR(128)
     nullable: true
+  - name: twofa_pending_secret
+    type: VARCHAR(128)
+    nullable: true
+    comment: Authenticator secret issued by setup, active once a code confirms it
   - name: twofa_backup_codes
     type: TEXT
     nullable: true

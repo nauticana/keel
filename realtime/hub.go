@@ -193,6 +193,34 @@ func (h *Hub) Broadcast(channel string, message []byte) {
 	}
 }
 
+// RevokeChannel ends userID's subscriptions to channel on every pod (locally
+// without Cache) and tells each socket {"op":"unsubscribed","reason":"revoked"}.
+func (h *Hub) RevokeChannel(ctx context.Context, channel string, userID int) error {
+	if h.Cache != nil {
+		return RevokeChannel(ctx, h.Cache, channel, userID)
+	}
+	h.revokeLocal(channel, userID)
+	return nil
+}
+
+func (h *Hub) revokeLocal(channel string, userID int) {
+	h.mu.Lock()
+	var revoked []*conn
+	for c := range h.channels[channel] {
+		if c.userID == userID {
+			delete(h.channels[channel], c)
+			revoked = append(revoked, c)
+		}
+	}
+	if len(h.channels[channel]) == 0 {
+		delete(h.channels, channel)
+	}
+	h.mu.Unlock()
+	for _, c := range revoked {
+		c.writeFrame(frame{Op: "unsubscribed", Channel: channel, Reason: "revoked"})
+	}
+}
+
 func (h *Hub) deliverUser(userID int, message []byte) error {
 	h.mu.RLock()
 	conns := snapshot(h.users[userID])

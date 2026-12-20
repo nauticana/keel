@@ -93,7 +93,7 @@ func (h *AbstractHandler) JSON(method string, fn JSONFunc) http.HandlerFunc {
 			return
 		}
 		ctx := r.Context()
-		ctx = common.WithCallerSession(ctx, common.CallerSession{PartnerID: session.PartnerId, UserID: int64(session.Id),
+		ctx = common.WithCallerSession(ctx, common.CallerSession{PartnerID: session.PartnerId, UserID: int64(session.Id), SecondFactor: session.TwoFactorVerifiedAt > 0,
 			Subject: session.Subject, RequestID: common.RequestIDFromContext(ctx), Location: common.LocationFromContext(ctx)})
 		result, err := fn(ctx, session, body)
 		writeResult(h, w, r, result, err)
@@ -162,8 +162,8 @@ func writeResult(h *AbstractHandler, w http.ResponseWriter, r *http.Request, res
 		common.WriteJSON(w, http.StatusOK, result)
 		return
 	}
-	writeErrorHeaders(w, err)
 	if ae, ok := errors.AsType[*APIError](err); ok {
+		writeErrorHeaders(w, err)
 		h.writeProblem(r, w, ae.Status, http.StatusText(ae.Status), ae.Msg, "", "", ae.Details)
 		return
 	}

@@ -61,3 +61,34 @@ func TestStorageHandlerRefusalsAreClientSafe(t *testing.T) {
 		}
 	}
 }
+
+type countingBody struct{ read int }
+
+func (b *countingBody) Read(p []byte) (int, error) { b.read += len(p); return len(p), nil }
+func (b *countingBody) Close() error               { return nil }
+
+func TestStorageHandlerAuthorizesBeforeReadingTheBody(t *testing.T) {
+	h := newStorageHandler(t)
+	h.Authorize = func(_ context.Context, s *model.UserSession, r *http.Request) error {
+		if s.Id == 3 && r.URL.Query().Get("entity") == "9" {
+			return nil
+		}
+		return &model.AppError{Status: http.StatusForbidden, Message: "not yours"}
+	}
+	body := &countingBody{}
+	r := multipartUpload(t, nil, []byte("\x89PNG\r\n\x1a\n"))
+	r.Body = body
+	w := httptest.NewRecorder()
+	h.Upload(w, r)
+	if w.Code != http.StatusForbidden || body.read != 0 {
+		t.Fatalf("refusal: %d, %d bytes read", w.Code, body.read)
+	}
+
+	r = multipartUpload(t, nil, []byte("\x89PNG\r\n\x1a\n"))
+	r.URL.RawQuery = "entity=9"
+	w = httptest.NewRecorder()
+	h.Upload(w, r)
+	if w.Code != http.StatusCreated {
+		t.Fatalf("authorized upload: %d %s", w.Code, w.Body.String())
+	}
+}

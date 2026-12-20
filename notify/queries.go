@@ -5,6 +5,9 @@ import "fmt"
 const (
 	qTypePreferences = "keel_notify_type_preferences"
 	qInsert          = "keel_notify_insert"
+	qManyPreferences = "keel_notify_many_preferences"
+	qInsertMany      = "keel_notify_insert_many"
+	qEraseUser       = "keel_notify_erase_user"
 	qSetPreference   = "keel_notify_set_preference"
 	qUserPreferences = "keel_notify_user_preferences"
 
@@ -22,6 +25,14 @@ var queries = map[string]string{
 	qInsert: `
 INSERT INTO notification (id, user_id, partner_id, notification_type, channel, title, body, data)
 VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+	qManyPreferences: `
+SELECT user_id, channel, enabled FROM notification_preference
+ WHERE user_id = ANY(?) AND notification_type = ? ORDER BY user_id, channel`,
+	qInsertMany: `
+INSERT INTO notification (id, user_id, partner_id, notification_type, channel, title, body, data, available_at)
+SELECT r.id, r.user_id, CAST(? AS BIGINT), CAST(? AS TEXT), r.channel, CAST(? AS TEXT), CAST(? AS TEXT), CAST(? AS TEXT), CURRENT_TIMESTAMP + (INTERVAL '1 second' * r.delay)
+  FROM unnest(CAST(? AS BIGINT[]), CAST(? AS BIGINT[]), CAST(? AS TEXT[]), CAST(? AS DOUBLE PRECISION[])) AS r(id, user_id, channel, delay)`,
+	qEraseUser: `DELETE FROM notification WHERE user_id = ?`,
 	qSetPreference: `
 INSERT INTO notification_preference (user_id, notification_type, channel, enabled)
 VALUES (?, ?, ?, ?)
@@ -36,6 +47,8 @@ func WriteQueries() map[string]string {
 	return map[string]string{
 		qTypePreferences: queries[qTypePreferences],
 		qInsert:          queries[qInsert],
+		qManyPreferences: queries[qManyPreferences],
+		qInsertMany:      queries[qInsertMany],
 	}
 }
 

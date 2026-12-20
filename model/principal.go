@@ -17,6 +17,9 @@ type Principal struct {
 	Kind  PrincipalKind
 	ID    any   // subject id, bound as a SQL argument: int for user_permission.user_id
 	Scope []any // binds the kind's extra grant filters, in registration order
+	// SecondFactor admits the grants of roles flagged requires_second_factor;
+	// the data layer also sets it from the context's session.
+	SecondFactor bool
 }
 
 // UserPrincipal is the human subject identified by user_account.id.

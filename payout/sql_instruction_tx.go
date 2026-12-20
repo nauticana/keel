@@ -135,7 +135,7 @@ func (t *sqlInstructionTx) InsertLeg(ctx context.Context, instructionID int64, l
 }
 
 func (t *sqlInstructionTx) UpdateLeg(ctx context.Context, instructionID int64, leg *InstructionLeg) error {
-	if _, err := t.tx.Query(ctx, qInstructionLegUpdate, nullIfEmpty(leg.FundingID), nullIfEmpty(leg.PayoutID),
+	if _, err := t.tx.Query(ctx, qInstructionLegUpdate, leg.IdempotencyKey, nullIfEmpty(leg.FundingID), nullIfEmpty(leg.PayoutID),
 		leg.Status, leg.ReversedMinor, leg.Attempts, nullIfEmpty(leg.FailureReason),
 		instructionID, leg.LegNo); err != nil {
 		return fmt.Errorf("update payout instruction %d leg %d: %w", instructionID, leg.LegNo, err)

@@ -55,6 +55,8 @@ var (
 	ErrSelfAction          = errors.New("user: an administrator cannot act on their own account")
 	ErrRoleNotPartnerScope = errors.New("user: the role is not a partner-scoped role")
 	ErrNoRoleGrant         = errors.New("user: the member does not hold the role")
+	ErrTwoFactorCodeUsed   = errors.New("user: the 2FA code was already used")
+	ErrTwoFactorNotSetUp   = errors.New("user: no authenticator is set up")
 )
 
 // classifyUniqueViolation maps a pgx unique-index error from user_account
@@ -106,19 +108,20 @@ const (
 	PolicySessionMaxHours = "SESSION_MAX_HOURS" // 0 is unlimited
 	PolicySSOJITCreate    = "SSO_JIT_CREATE"    // 1 creates the account at first tenant sign-in
 
-	UserActivityCreate        = "C"
-	UserActivityLogin         = "L"
-	UserActivityFailed        = "F"
-	UserActivityLogout        = "O"
-	UserActivityLock          = "X"
-	UserActivityUnlock        = "U"
-	UserActivityPasswd        = "P"
-	UserActivityDelete        = "D"
-	UserActivityProfile       = "M"
-	UserActivityContact       = "N"
-	UserActivityMembershipEnd = "E"
-	UserActivityExpire        = "T"
-	UserActivityActivate      = "V"
+	UserActivityCreate         = "C"
+	UserActivityLogin          = "L"
+	UserActivityFailed         = "F"
+	UserActivityLogout         = "O"
+	UserActivityLock           = "X"
+	UserActivityUnlock         = "U"
+	UserActivityPasswd         = "P"
+	UserActivityDelete         = "D"
+	UserActivityProfile        = "M"
+	UserActivityContact        = "N"
+	UserActivityMembershipEnd  = "E"
+	UserActivityExpire         = "T"
+	UserActivityActivate       = "V"
+	UserActivityTwoFactorReset = "R"
 
 	MaxHistoryReason = 80 // user_account_history.object_name width
 
@@ -149,11 +152,15 @@ const (
 	qCurrentMembershipStart = "current_membership_start"
 
 	// 2FA queries
-	qGet2FASecret      = "get_2fa_secret"
-	qSet2FALastStep    = "set_2fa_last_step"
-	qSet2FAEnabled     = "set_2fa_enabled"
-	qDisable2FA        = "disable_2fa"
-	qConsumeBackupCode = "consume_backup_code"
+	qGet2FASecret         = "get_2fa_secret"
+	qSet2FALastStep       = "set_2fa_last_step"
+	qSet2FAPending        = "set_2fa_pending"
+	qActivate2FA          = "activate_2fa"
+	qRevokeOtherSessions  = "revoke_other_sessions"
+	qMarkSecondFactor     = "mark_second_factor"
+	qSecondFactorRequired = "second_factor_required"
+	qDisable2FA           = "disable_2fa"
+	qConsumeBackupCode    = "consume_backup_code"
 
 	// Login token queries
 	qInsertLoginToken       = "insert_login_token"
@@ -207,6 +214,7 @@ const (
 	qDeleteTrustedDevices            = "delete_trusted_devices_for_user"
 	qLockUserAccount                 = "lock_user_account"
 	qActiveLegalHold                 = "active_legal_hold"
+	qDeleteUserNotifications         = "delete_user_notifications"
 	qTokensValidAfter                = "tokens_valid_after"
 	qRevokeAccessTokens              = "revoke_access_tokens"
 	qSetAccountStatus                = "set_account_status"
@@ -420,8 +428,8 @@ UPDATE user_account
 	//   5 login_attempts
 	//   6 last_login_attempt
 	qGet2FASecret: `
-SELECT twofa_secret, twofa_enabled, twofa_backup_codes, user_email,
-       status, login_attempts, last_login_attempt, twofa_last_step
+SELECT twofa_secret, twofa_enabled, twofa_backup_codes, COALESCE(NULLIF(user_email, ''), phone, user_name),
+       status, login_attempts, last_login_attempt, twofa_last_step, twofa_pending_secret
   FROM user_account
  WHERE id = ?
 `,
@@ -430,14 +438,40 @@ SELECT twofa_secret, twofa_enabled, twofa_backup_codes, user_email,
 UPDATE user_account SET twofa_last_step = ? WHERE id = ? AND twofa_last_step < ? RETURNING id
 `,
 
-	qSet2FAEnabled: `
+	qSet2FAPending: `UPDATE user_account SET twofa_pending_secret = ? WHERE id = ? RETURNING id`,
+
+	// Activates the pending secret only while it is still the one confirmed.
+	qActivate2FA: `
 UPDATE user_account
    SET twofa_enabled = TRUE,
        twofa_method = 'T',
-       twofa_secret = ?,
+       twofa_secret = twofa_pending_secret,
+       twofa_pending_secret = NULL,
        twofa_backup_codes = ?,
+       twofa_last_step = ?,
        twofa_enabled_at = CURRENT_TIMESTAMP
- WHERE id = ?
+ WHERE id = ? AND twofa_pending_secret = ?
+RETURNING id
+`,
+
+	qRevokeOtherSessions: `
+UPDATE user_refresh_token SET revoked_at = CURRENT_TIMESTAMP
+ WHERE user_id = ? AND session_id <> ? AND revoked_at IS NULL
+`,
+
+	qMarkSecondFactor: `
+UPDATE user_refresh_token SET second_factor_at = CURRENT_TIMESTAMP
+ WHERE user_id = ? AND session_id = ? AND revoked_at IS NULL AND expires_at > CURRENT_TIMESTAMP
+RETURNING CAST(EXTRACT(EPOCH FROM second_factor_at) AS BIGINT)
+`,
+
+	qSecondFactorRequired: `
+SELECT 1
+  FROM user_permission p
+  JOIN authorization_role r ON r.id = p.role_id
+ WHERE p.user_id = ? AND r.requires_second_factor
+   AND p.begda <= CURRENT_TIMESTAMP AND (p.endda IS NULL OR p.endda >= CURRENT_TIMESTAMP)
+ LIMIT 1
 `,
 
 	qDisable2FA: `
@@ -445,9 +479,12 @@ UPDATE user_account
    SET twofa_enabled = FALSE,
        twofa_method = NULL,
        twofa_secret = NULL,
+       twofa_pending_secret = NULL,
        twofa_backup_codes = NULL,
+       twofa_last_step = 0,
        twofa_enabled_at = NULL
  WHERE id = ?
+RETURNING status
 `,
 
 	// Conditional consume: writes the new backup-codes string ONLY if the
@@ -461,7 +498,10 @@ UPDATE user_account
        twofa_backup_codes = ?
  WHERE id = ?
    AND twofa_backup_codes = ?
+RETURNING id
 `,
+
+	qDeleteUserNotifications: `DELETE FROM user_notification WHERE user_id = ?`,
 
 	qInsertLoginToken: `
 INSERT INTO user_registration (user_email, confirmation, payload, status, user_id, attempts)
@@ -514,8 +554,8 @@ DELETE FROM user_registration
 
 	qInsertRefreshToken: `
 INSERT INTO user_refresh_token (id, user_id, token_hash, expires_at, session_started_at, sign_in_method, session_max_seconds,
-                                session_id, user_agent, client_ip, device_hash)
-VALUES (nextval('user_refresh_token_seq'), ?, ?, ?, COALESCE(CAST(? AS TIMESTAMP), CURRENT_TIMESTAMP), ?, ?, ?, ?, ?, ?)
+                                session_id, user_agent, client_ip, device_hash, second_factor_at)
+VALUES (nextval('user_refresh_token_seq'), ?, ?, ?, COALESCE(CAST(? AS TIMESTAMP), CURRENT_TIMESTAMP), ?, ?, ?, ?, ?, ?, TO_TIMESTAMP(NULLIF(CAST(? AS BIGINT), 0)))
 `,
 	// A session has one live token; created_at of that token is its last refresh.
 	qLiveSessions: `
@@ -638,7 +678,7 @@ SELECT CONCAT_WS('/', c.user_id, c.role_id, c.begda),
 SELECT t.user_id, U.first_name, U.last_name, U.user_email, U.status, U.twofa_enabled, p.partner_id, U.phone,
        U.last_login_attempt, t.session_started_at, t.sign_in_method,
        CAST(EXTRACT(EPOCH FROM (CURRENT_TIMESTAMP - t.session_started_at)) AS BIGINT), t.session_max_seconds,
-       t.session_id, t.device_hash
+       t.session_id, t.device_hash, CAST(EXTRACT(EPOCH FROM t.second_factor_at) AS BIGINT)
   FROM user_refresh_token t
   JOIN user_account U ON U.id = t.user_id
 ` + sessionPartnerJoin + `
@@ -884,10 +924,16 @@ type LocalUserService struct {
 	// records a revocation that failed. Both are optional.
 	GrantRevoker port.IdentityGrantRevoker
 	Journal      logger.ApplicationLogger
-	// OnDeleted runs inside DeleteAccount's transaction after the account is
-	// anonymized, e.g. approval.Service.WithdrawForUser; its error rolls the
-	// deletion back. Optional.
-	OnDeleted func(ctx context.Context, tx port.TxQueryService, userID int64) error
+	// Deletable, when set, can refuse an account deletion: CheckDeletable
+	// returns its error before any re-authentication proof is spent.
+	Deletable func(ctx context.Context, userID int64) error
+	// OnDeleted steps run in order inside DeleteAccount's transaction after
+	// the account is anonymized, e.g. approval.Service.WithdrawForUser; an
+	// error rolls the deletion back.
+	OnDeleted []func(ctx context.Context, tx port.TxQueryService, userID int64) error
+	// AfterDeleted steps run in order once the deletion is committed, e.g. to
+	// remove stored objects; a failure is journaled.
+	AfterDeleted []func(ctx context.Context, userID int64) error
 	// SignInNotifier sends new-device notices and step-up codes; optional
 	// unless notify_new_device_signin or stepup_new_device is on.
 	SignInNotifier SignInNotifier
@@ -1412,7 +1458,14 @@ func (s *LocalUserService) revokeAllRefreshTokens(userID int) error {
 	return err
 }
 
+// CreateJWT signs the session, first setting SecondFactorRequired: whether the
+// user holds a role flagged requires_second_factor.
 func (s *LocalUserService) CreateJWT(u *model.UserSession) (string, error) {
+	res, err := s.queryService.Query(s.ctx(), qSecondFactorRequired, u.Id)
+	if err != nil {
+		return "", fmt.Errorf("create token: second-factor roles: %w", err)
+	}
+	u.SecondFactorRequired = len(res.Rows) > 0
 	return u.GetToken().SignedString(s.jwtSecret)
 }
 
@@ -1609,7 +1662,7 @@ func (s *LocalUserService) EndMembership(ctx context.Context, partnerID int64, a
 		if len(ended.Rows) == 0 {
 			return ErrNoMembership
 		}
-		if err := s.logChange(ctx, "partner_user", model.ChangeUpdate, partnerID, actorID, ended.Rows[0]); err != nil {
+		if err := s.logChange(ctx, tx, "partner_user", model.ChangeUpdate, partnerID, actorID, ended.Rows[0]); err != nil {
 			return err
 		}
 		roles, err := tx.Query(ctx, qEndPermissions, userID)
@@ -1617,7 +1670,7 @@ func (s *LocalUserService) EndMembership(ctx context.Context, partnerID int64, a
 			return fmt.Errorf("end role assignments: %w", err)
 		}
 		for _, row := range roles.Rows {
-			if err := s.logChange(ctx, "user_permission", model.ChangeUpdate, partnerID, actorID, row); err != nil {
+			if err := s.logChange(ctx, tx, "user_permission", model.ChangeUpdate, partnerID, actorID, row); err != nil {
 				return err
 			}
 		}
@@ -1665,7 +1718,7 @@ func (s *LocalUserService) grantPartnerRoleTx(ctx context.Context, tx port.TxQue
 	if err != nil || len(res.Rows) == 0 {
 		return err
 	}
-	return s.logChange(ctx, "user_permission", model.ChangeInsert, partnerID, actorID, res.Rows[0])
+	return s.logChange(ctx, tx, "user_permission", model.ChangeInsert, partnerID, actorID, res.Rows[0])
 }
 
 // RevokePartnerRole ends a member's grant of a partner-scoped role and, in the
@@ -1685,7 +1738,7 @@ func (s *LocalUserService) RevokePartnerRole(ctx context.Context, partnerID int6
 		if len(res.Rows) == 0 {
 			return ErrNoRoleGrant
 		}
-		if err := s.logChange(ctx, "user_permission", model.ChangeUpdate, partnerID, actorID, res.Rows[0]); err != nil {
+		if err := s.logChange(ctx, tx, "user_permission", model.ChangeUpdate, partnerID, actorID, res.Rows[0]); err != nil {
 			return err
 		}
 		return s.revokeTokensTx(ctx, tx, userID)
@@ -1734,31 +1787,9 @@ func (s *LocalUserService) lockMembership(ctx context.Context, tx port.TxQuerySe
 	return len(res.Rows) > 0, nil
 }
 
-// logChange hands a row written by named SQL to the change log, before the
-// write commits, when its table logs changes. row is the key, then the old
-// image for an update, then the new image.
-func (s *LocalUserService) logChange(ctx context.Context, tableName, action string, partnerID int64, actorID int, row []any) error {
-	if table := s.database.GetTableDefinition(tableName); table == nil || !table.LogChanges {
-		return nil
-	}
-	logger := s.database.ChangeLog()
-	if logger == nil {
-		return fmt.Errorf("change log: %s logs changes but no change log is configured", tableName)
-	}
-	if len(row) != 2 && len(row) != 3 {
-		return fmt.Errorf("change log: %s returned %d columns, want 2 or 3", tableName, len(row))
-	}
-	change := &model.TableChangeLog{TableName: tableName, RecordKey: common.AsString(row[0]), Action: action,
-		PartnerID: partnerID, CreatedBy: actorID, RequestID: common.RequestIDFromContext(ctx)}
-	if len(row) == 3 {
-		if err := json.Unmarshal([]byte(common.AsString(row[1])), &change.OldData); err != nil {
-			return fmt.Errorf("change log: decode old %s row: %w", tableName, err)
-		}
-	}
-	if err := json.Unmarshal([]byte(common.AsString(row[len(row)-1])), &change.NewData); err != nil {
-		return fmt.Errorf("change log: decode %s row: %w", tableName, err)
-	}
-	return logger.LogChange(ctx, change)
+// logChange records a row written by named SQL in tx; see data.ChangeRecorder.
+func (s *LocalUserService) logChange(ctx context.Context, tx port.QueryService, tableName, action string, partnerID int64, actorID int, row []any) error {
+	return data.ChangeRecorder{DB: s.database}.Record(ctx, tx, tableName, action, partnerID, actorID, row)
 }
 
 func (s *LocalUserService) RevokeAccessTokens(userID int) error {
@@ -1860,7 +1891,8 @@ func (s *LocalUserService) CreateRefreshToken(session *model.UserSession, device
 		return "", fmt.Errorf("create refresh token: revoke prior tokens: %w", err)
 	}
 	if _, err := tx.Query(ctx, qInsertRefreshToken, userID, sha256Hex(raw), refreshTokenExpiry(), nil, nullIfEmpty(session.SignInMethod), maxSeconds,
-		sessionID, nullIfEmpty(common.TruncateRunes(device.UserAgent, maxUserAgentLen)), nullIfEmpty(device.ClientIP), nullIfEmpty(deviceHash)); err != nil {
+		sessionID, nullIfEmpty(common.TruncateRunes(device.UserAgent, maxUserAgentLen)), nullIfEmpty(device.ClientIP), nullIfEmpty(deviceHash),
+		session.TwoFactorVerifiedAt); err != nil {
 		return "", fmt.Errorf("create refresh token: insert: %w", err)
 	}
 	if maxSessions > 0 {
@@ -1999,19 +2031,20 @@ func (s *LocalUserService) ValidateRefreshToken(token string, device SessionDevi
 		return nil, fmt.Errorf("%w: %w", ErrInvalidRefreshToken, err)
 	}
 	session := &model.UserSession{
-		Id:               userID,
-		SignInMethod:     method,
-		FirstName:        common.AsString(row[1]),
-		LastName:         common.AsString(row[2]),
-		Email:            common.AsString(row[3]),
-		Status:           common.AsString(row[4]),
-		TwoFactorEnabled: common.AsBool(row[5]),
-		PartnerId:        common.AsInt64(row[6]),
-		PhoneNumber:      common.AsString(row[7]),
-		SessionID:        common.AsInt64(row[13]),
-		Issuer:           s.Issuer,
-		ExpiresAt:        time.Now().Add(sessionTimeout()).Unix(),
-		IssuedAt:         time.Now().Unix(),
+		Id:                  userID,
+		SignInMethod:        method,
+		FirstName:           common.AsString(row[1]),
+		LastName:            common.AsString(row[2]),
+		Email:               common.AsString(row[3]),
+		Status:              common.AsString(row[4]),
+		TwoFactorEnabled:    common.AsBool(row[5]),
+		PartnerId:           common.AsInt64(row[6]),
+		PhoneNumber:         common.AsString(row[7]),
+		SessionID:           common.AsInt64(row[13]),
+		TwoFactorVerifiedAt: common.AsInt64(row[15]),
+		Issuer:              s.Issuer,
+		ExpiresAt:           time.Now().Add(sessionTimeout()).Unix(),
+		IssuedAt:            time.Now().Unix(),
 	}
 
 	// The lookup locks the presented row. Inserting the replacement and
@@ -2019,7 +2052,7 @@ func (s *LocalUserService) ValidateRefreshToken(token string, device SessionDevi
 	// deterministic: only one caller can rotate a token successfully.
 	rotatedHash := sha256Hex(rotated)
 	if _, err := tx.Query(ctx, qInsertRefreshToken, userID, rotatedHash, refreshTokenExpiry(), row[9], nullIfEmpty(method), row[12],
-		row[13], nullIfEmpty(common.TruncateRunes(device.UserAgent, maxUserAgentLen)), nullIfEmpty(device.ClientIP), row[14]); err != nil {
+		row[13], nullIfEmpty(common.TruncateRunes(device.UserAgent, maxUserAgentLen)), nullIfEmpty(device.ClientIP), row[14], row[15]); err != nil {
 		return nil, fmt.Errorf("rotate refresh token: %w", err)
 	}
 	if _, err := tx.Query(ctx, qRevokeRefreshToken, hash); err != nil {
@@ -2041,52 +2074,91 @@ func (s *LocalUserService) RevokeRefreshToken(token string) error {
 
 // --- 2FA (TOTP) ---
 
-func (s *LocalUserService) Setup2FA(userID int) (string, string, []string, error) {
-	res, err := s.queryService.Query(s.ctx(), qGet2FASecret, userID)
+// Setup2FA issues an authenticator secret that stays pending until Confirm2FA;
+// an active authenticator keeps working meanwhile.
+func (s *LocalUserService) Setup2FA(userID int) (string, string, error) {
+	ctx := s.ctx()
+	res, err := s.queryService.Query(ctx, qGet2FASecret, userID)
 	if err != nil {
-		return "", "", nil, err
+		return "", "", err
 	}
 	if len(res.Rows) == 0 {
-		return "", "", nil, fmt.Errorf("user not found")
+		return "", "", fmt.Errorf("user not found")
 	}
-	email := common.AsString(res.Rows[0][3])
-
-	key, err := totp.Generate(totp.GenerateOpts{
-		Issuer:      s.Issuer,
-		AccountName: email,
-	})
+	key, err := totp.Generate(totp.GenerateOpts{Issuer: s.Issuer, AccountName: common.AsString(res.Rows[0][3])})
 	if err != nil {
-		return "", "", nil, fmt.Errorf("failed to generate TOTP key: %w", err)
+		return "", "", fmt.Errorf("failed to generate TOTP key: %w", err)
 	}
-
-	// Generate 10 codes + their salted SHA-256 hashes. Cost shifted
-	// from bcrypt-12 (≈ 2.5s for the full Setup2FA call) down to
-	// microseconds per code (v0.4.3 perf). See hashBackupCode for
-	// the security trade-off rationale.
-	backupCodes := make([]string, 10)
-	hashedCodes := make([]string, 10)
-	for i := range 10 {
-		code, err := generateRandomCode(8)
-		if err != nil {
-			return "", "", nil, err
-		}
-		backupCodes[i] = code
-		stored, hashErr := hashBackupCode(code)
-		if hashErr != nil {
-			return "", "", nil, hashErr
-		}
-		hashedCodes[i] = stored
+	if _, err := s.queryService.Query(ctx, qSet2FAPending, key.Secret(), userID); err != nil {
+		return "", "", err
 	}
-	backupCodesJSON := strings.Join(hashedCodes, "|")
+	return key.Secret(), key.URL(), nil
+}
 
-	_, err = s.queryService.Query(s.ctx(), qSet2FAEnabled, key.Secret(), backupCodesJSON, userID)
+// Confirm2FA activates the pending secret on a current code of it, replaces
+// the backup codes and ends every session but keepSession. A wrong code
+// returns no codes and no error.
+func (s *LocalUserService) Confirm2FA(userID int, keepSession int64, code string) ([]string, error) {
+	ctx := s.ctx()
+	res, err := s.queryService.Query(ctx, qGet2FASecret, userID)
 	if err != nil {
-		return "", "", nil, err
+		return nil, err
 	}
-	// Enabling 2FA is a security-posture change; force re-auth everywhere.
-	s.revokeAllRefreshTokens(userID)
+	if len(res.Rows) == 0 {
+		return nil, fmt.Errorf("user not found")
+	}
+	pending := common.AsString(res.Rows[0][8])
+	if pending == "" {
+		return nil, ErrTwoFactorNotSetUp
+	}
+	step, ok := matchTOTPStep(code, pending, time.Now())
+	if !ok {
+		return nil, nil
+	}
+	codes, stored, err := newBackupCodes()
+	if err != nil {
+		return nil, err
+	}
+	activated, err := s.queryService.Query(ctx, qActivate2FA, stored, step, userID, pending)
+	if err != nil {
+		return nil, err
+	}
+	if len(activated.Rows) == 0 {
+		return nil, ErrTwoFactorNotSetUp
+	}
+	if _, err := s.queryService.Query(ctx, qRevokeOtherSessions, userID, keepSession); err != nil {
+		return nil, fmt.Errorf("end other sessions: %w", err)
+	}
+	return codes, nil
+}
 
-	return key.Secret(), key.URL(), backupCodes, nil
+// newBackupCodes returns ten single-use codes and their stored form.
+func newBackupCodes() ([]string, string, error) {
+	codes := make([]string, 10)
+	hashed := make([]string, len(codes))
+	for i := range codes {
+		var err error
+		if codes[i], err = generateRandomCode(8); err != nil {
+			return nil, "", err
+		}
+		if hashed[i], err = hashBackupCode(codes[i]); err != nil {
+			return nil, "", err
+		}
+	}
+	return codes, strings.Join(hashed, "|"), nil
+}
+
+// MarkSecondFactor records that the session passed a second factor now.
+func (s *LocalUserService) MarkSecondFactor(session *model.UserSession) error {
+	res, err := s.queryService.Query(s.ctx(), qMarkSecondFactor, session.Id, session.SessionID)
+	if err != nil {
+		return err
+	}
+	if len(res.Rows) == 0 {
+		return ErrSessionNotFound
+	}
+	session.TwoFactorVerifiedAt = common.AsInt64(res.Rows[0][0])
+	return nil
 }
 
 // Verify2FA validates a TOTP code against the user's stored secret and
@@ -2111,10 +2183,9 @@ func (s *LocalUserService) Verify2FA(userID int, code string) (bool, error) {
 	row := res.Rows[0]
 	secret := common.AsString(row[0])
 	if secret == "" {
-		return false, fmt.Errorf("2FA not configured")
+		return false, ErrTwoFactorNotSetUp
 	}
 	uStatus := common.AsString(row[4])
-	attempts := int(common.AsInt32(row[5]))
 	lastAttempt, _ := row[6].(time.Time)
 	lastStep := common.AsInt64(row[7])
 	if err := s.checkAccountStatus(userID, uStatus, lastAttempt); err != nil {
@@ -2127,9 +2198,8 @@ func (s *LocalUserService) Verify2FA(userID int, code string) (bool, error) {
 		// parallel failed verifies can't both observe `attempts == n`
 		// and both write `n+1`.
 		newAttempts, _ := s.bumpLoginAttempts(userID, "2fa-attempts-exceeded")
-		_ = attempts // pre-bump value retained for clarity
 		if policy, policyErr := s.policyFor(userID); policyErr != nil || newAttempts >= policy.MaxAttempts {
-			return false, fmt.Errorf("too many failed 2FA attempts, user account is locked")
+			return false, fmt.Errorf("%w: too many failed 2FA attempts", ErrAccountUnavailable)
 		}
 		return false, nil
 	}
@@ -2138,14 +2208,14 @@ func (s *LocalUserService) Verify2FA(userID int, code string) (bool, error) {
 	// conditional UPDATE (twofa_last_step < step) also makes two concurrent
 	// verifies of the same code race to a single winner.
 	if step <= lastStep {
-		return false, fmt.Errorf("2FA code already used")
+		return false, ErrTwoFactorCodeUsed
 	}
 	upd, err := s.queryService.Query(ctx, qSet2FALastStep, step, userID, step)
 	if err != nil {
 		return false, err
 	}
 	if upd == nil || len(upd.Rows) == 0 {
-		return false, fmt.Errorf("2FA code already used")
+		return false, ErrTwoFactorCodeUsed
 	}
 
 	// Success: clear the counter so a partially-failed sequence doesn't
@@ -2172,14 +2242,49 @@ func matchTOTPStep(code, secret string, now time.Time) (int64, bool) {
 	return 0, false
 }
 
-func (s *LocalUserService) Disable2FA(userID int) error {
-	_, err := s.queryService.Query(s.ctx(), qDisable2FA, userID)
+// Disable2FA removes the authenticator and its backup codes and ends every
+// session but keepSession.
+func (s *LocalUserService) Disable2FA(userID int, keepSession int64) error {
+	ctx := s.ctx()
+	if _, err := s.queryService.Query(ctx, qDisable2FA, userID); err != nil {
+		return err
+	}
+	_, err := s.queryService.Query(ctx, qRevokeOtherSessions, userID, keepSession)
+	return err
+}
+
+// Reset2FA removes the second factor of another account, ends its sessions
+// and records actorID and reason.
+func (s *LocalUserService) Reset2FA(actorID, userID int, reason string) error {
+	switch {
+	case actorID <= 0 || userID <= 0:
+		return model.NewBadRequest("id is required")
+	case actorID == userID:
+		return ErrSelfAction
+	case utf8.RuneCountInString(reason) > MaxHistoryReason:
+		return ErrReasonTooLong
+	}
+	lock := s.tokenCutoffLock(userID)
+	lock.Lock()
+	defer lock.Unlock()
+	ctx := s.ctx()
+	err := data.InTx(ctx, s.database, LocalUserQueries, func(tx port.TxQueryService) error {
+		res, err := tx.Query(ctx, qDisable2FA, userID)
+		if err != nil {
+			return err
+		}
+		if len(res.Rows) == 0 {
+			return ErrAccountState
+		}
+		if _, err := tx.Query(ctx, qAddUserActivity, userID, time.Now(), UserActivityTwoFactorReset, res.Rows[0][0], reason, "", actorID); err != nil {
+			return err
+		}
+		return s.revokeTokensTx(ctx, tx, userID)
+	})
 	if err != nil {
 		return err
 	}
-	// Disabling 2FA weakens auth posture; force re-auth everywhere.
-	s.revokeAllRefreshTokens(userID)
-	return nil
+	return s.revokedTokens(ctx, userID)
 }
 
 // VerifyBackupCode validates a one-shot 2FA backup code, atomically
@@ -2207,7 +2312,6 @@ func (s *LocalUserService) VerifyBackupCode(userID int, code string) (bool, erro
 	row := res.Rows[0]
 
 	uStatus := common.AsString(row[4])
-	attempts := int(common.AsInt32(row[5]))
 	lastAttempt, _ := row[6].(time.Time)
 	if err := s.checkAccountStatus(userID, uStatus, lastAttempt); err != nil {
 		return false, err
@@ -2232,9 +2336,8 @@ func (s *LocalUserService) VerifyBackupCode(userID int, code string) (bool, erro
 	}
 	if matchIdx < 0 {
 		newAttempts, _ := s.bumpLoginAttempts(userID, "backup-code-attempts-exceeded")
-		_ = attempts
 		if policy, policyErr := s.policyFor(userID); policyErr != nil || newAttempts >= policy.MaxAttempts {
-			return false, fmt.Errorf("too many failed backup code attempts, user account is locked")
+			return false, fmt.Errorf("%w: too many failed backup code attempts", ErrAccountUnavailable)
 		}
 		return false, nil
 	}
@@ -3128,9 +3231,10 @@ func (s *LocalUserService) recordSignupConsent(userID int, email string, sc *Sig
 
 // DeleteAccount anonymizes the user_account row in place (preserving FK
 // integrity for history rows that legal retention requires), revokes every
-// access and refresh token, deletes trusted devices and social-provider links,
-// revokes the provider grants those links kept, runs OnDeleted in the same
-// transaction, and records a UserActivityDelete history entry. Refuses with
+// access and refresh token, deletes trusted devices, inbox notifications and
+// social-provider links, revokes the provider grants those links kept, runs
+// the OnDeleted steps in the same transaction and the AfterDeleted steps after
+// it, and records a UserActivityDelete history entry. Refuses with
 // ErrReasonTooLong before deleting anything, and with ErrLegalHold while the
 // user has an unreleased legal hold. The deletion stands once committed; a failed history write is
 // journaled.
@@ -3146,7 +3250,28 @@ func (s *LocalUserService) DeleteAccount(userID int, reason string) error {
 	if err := s.AddUserHistory(userID, 0, "", UserActivityDelete, UserStatusDeleted, reason); err != nil && s.Journal != nil {
 		s.Journal.Error(fmt.Sprintf("delete: user %d: write history: %v", userID, err))
 	}
+	for _, step := range s.AfterDeleted {
+		if err := step(s.ctx(), int64(userID)); err != nil && s.Journal != nil {
+			s.Journal.Error(fmt.Sprintf("delete: user %d: AfterDeleted: %v", userID, err))
+		}
+	}
 	return nil
+}
+
+// CheckDeletable reports why DeleteAccount would refuse the account now:
+// ErrLegalHold, or the error of Deletable.
+func (s *LocalUserService) CheckDeletable(userID int) error {
+	hold, err := s.queryService.Query(s.ctx(), qActiveLegalHold, userID)
+	if err != nil {
+		return fmt.Errorf("delete: check legal hold: %w", err)
+	}
+	if len(hold.Rows) > 0 {
+		return ErrLegalHold
+	}
+	if s.Deletable == nil {
+		return nil
+	}
+	return s.Deletable(s.ctx(), int64(userID))
 }
 
 type identityGrant struct{ issuer, sealed string }
@@ -3202,14 +3327,15 @@ func (s *LocalUserService) deleteAccount(userID int) ([]identityGrant, error) {
 		{qDeleteTrustedDevices, "remove trusted devices", []any{userID}},
 		{qDeactivateDeviceTokensForUser, "deactivate device tokens", []any{userID}},
 		{qRevokeAllRefreshTokensForID, "revoke refresh tokens", []any{userID}},
+		{qDeleteUserNotifications, "remove inbox notifications", []any{userID}},
 	}
 	for _, step := range steps {
 		if _, err := tx.Query(ctx, step.query, step.args...); err != nil {
 			return nil, fmt.Errorf("delete: %s: %w", step.what, err)
 		}
 	}
-	if s.OnDeleted != nil {
-		if err := s.OnDeleted(ctx, tx, int64(userID)); err != nil {
+	for _, step := range s.OnDeleted {
+		if err := step(ctx, tx, int64(userID)); err != nil {
 			return nil, fmt.Errorf("delete: OnDeleted: %w", err)
 		}
 	}

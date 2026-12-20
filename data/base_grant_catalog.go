@@ -112,8 +112,9 @@ func (c *BaseGrantCatalog) Queries() map[string]string {
 	return out
 }
 
-// Args returns the bind arguments in generated-SQL order: subject, then one per
-// filter. An arity mismatch errors, so a misconfigured principal fails closed
+// Args returns the bind arguments in generated-SQL order: subject, one per
+// filter, then whether the principal passed a second factor (not for the role
+// kind). An arity mismatch errors, so a misconfigured principal fails closed
 // instead of matching another scope's grants.
 func (c *BaseGrantCatalog) Args(p model.Principal) ([]any, error) {
 	if p.Kind == model.PrincipalRole {
@@ -133,7 +134,14 @@ func (c *BaseGrantCatalog) Args(p model.Principal) ([]any, error) {
 	if len(p.Scope) != len(src.Filters) {
 		return nil, fmt.Errorf("data: principal kind %q expects %d scope value(s), got %d", p.Kind, len(src.Filters), len(p.Scope))
 	}
-	return append([]any{p.ID}, p.Scope...), nil
+	return append(append([]any{p.ID}, p.Scope...), p.SecondFactor), nil
+}
+
+// secondFactorClause drops the grants of a role flagged requires_second_factor
+// unless the bound argument is true.
+func secondFactorClause(roleColumn string) string {
+	return `
+   AND (? OR ` + roleColumn + ` NOT IN (SELECT id FROM authorization_role WHERE requires_second_factor))`
 }
 
 // filterClause renders Filters as AND predicates.
@@ -155,7 +163,7 @@ SELECT a.low_limit, a.high_limit, a.bypass_scope
    AND a.is_active IS TRUE
    AND a.authorization_object_id = ?
    AND a.action = ?
-   AND p.` + src.Subject + ` = ?` + src.filterClause("p.") + `
+   AND p.` + src.Subject + ` = ?` + src.filterClause("p.") + secondFactorClause("p.role_id") + `
    AND (a.low_limit = ? OR a.low_limit = '*')
 `
 }
@@ -167,7 +175,7 @@ SELECT authorization_object_id, action, low_limit, high_limit, bypass_scope
  WHERE role_id IN (
        SELECT role_id
          FROM ` + src.Table + `
-        WHERE ` + src.Subject + ` = ?` + src.filterClause("") + `
+        WHERE ` + src.Subject + ` = ?` + src.filterClause("") + secondFactorClause("role_id") + `
           AND begda <= CURRENT_TIMESTAMP
           AND (endda IS NULL OR endda >= CURRENT_TIMESTAMP) )
    AND is_active IS TRUE
@@ -201,6 +209,7 @@ SELECT 1
  WHERE p.role_id = r.id
    AND r.is_global IS TRUE
    AND p.` + src.Subject + ` = ?
+   AND (? OR r.requires_second_factor IS NOT TRUE)
    AND p.begda <= CURRENT_TIMESTAMP
    AND (p.endda IS NULL OR p.endda >= CURRENT_TIMESTAMP)
  LIMIT 1

@@ -77,8 +77,11 @@ func (s *InstructionService) Create(ctx context.Context, req InstructionRequest)
 
 // Execute dispatches a new or failed instruction on a new leg, or retries
 // the in-flight leg under its own key (resuming only the missing payout
-// leg once funding is recorded). Other states are returned unchanged; a
-// provider error is returned alongside the recorded instruction.
+// leg once funding is recorded). A failed leg whose funding is still in the
+// payee's provider account is not funded again: its bank payout is retried,
+// or ErrFundingOutstanding when the provider cannot resume or the funding is
+// partly reversed. Other states are returned unchanged; a provider error is
+// returned alongside the recorded instruction.
 func (s *InstructionService) Execute(ctx context.Context, id int64) (*Instruction, error) {
 	return s.execute(ctx, id, false)
 }
@@ -113,6 +116,10 @@ func (s *InstructionService) claimDispatch(ctx context.Context, id int64, retryO
 		}
 		switch instr.Status {
 		case InstructionNew, InstructionFailed:
+			if leg := instr.fundedLeg(); leg != nil {
+				plan, err = s.reopenLeg(ctx, tx, instr, leg)
+				return err
+			}
 			plan, err = s.openLeg(ctx, tx, instr)
 			return err
 		case InstructionDispatching:
@@ -184,6 +191,32 @@ func (s *InstructionService) openLeg(ctx context.Context, tx InstructionTx, inst
 		return nil, err
 	}
 	return &dispatchPlan{instr: instr, leg: leg, provider: provider}, nil
+}
+
+// reopenLeg retries only the bank payout of a leg whose funding still sits in
+// the payee's provider account, under a new key; funding it again would pay twice.
+func (s *InstructionService) reopenLeg(ctx context.Context, tx InstructionTx, instr *Instruction, leg *InstructionLeg) (*dispatchPlan, error) {
+	provider, err := s.Providers.ByCode(leg.Provider)
+	if err != nil {
+		return nil, err
+	}
+	if _, canResume := provider.(PayoutResumer); !canResume || leg.ReversedMinor > 0 {
+		return nil, fmt.Errorf("%w: instruction %d leg %d", ErrFundingOutstanding, instr.ID, leg.LegNo)
+	}
+	leg.Attempts++
+	leg.IdempotencyKey = fmt.Sprintf("payout-instruction-%d-%d-r%d", instr.ID, leg.LegNo, leg.Attempts)
+	leg.PayoutID = ""
+	leg.FailureReason = ""
+	leg.Status = LegDispatching
+	if err := tx.UpdateLeg(ctx, instr.ID, leg); err != nil {
+		return nil, err
+	}
+	instr.Status = InstructionDispatching
+	instr.FailureReason = ""
+	if err := tx.UpdateStatus(ctx, instr); err != nil {
+		return nil, err
+	}
+	return &dispatchPlan{instr: instr, leg: *leg, provider: provider}, nil
 }
 
 func (s *InstructionService) dispatch(ctx context.Context, plan *dispatchPlan) (*InstantPayoutResult, error) {
@@ -332,7 +365,7 @@ func (s *InstructionService) applyOutcome(ctx context.Context, tx InstructionTx,
 		instr.Status = InstructionFailed
 		instr.FailureReason = fmt.Sprintf("leg %d %s", leg.LegNo, outcome)
 	case PayoutEventTransferReversed:
-		if leg.Status == LegFailed || leg.Status == LegReturned {
+		if (leg.Status == LegFailed || leg.Status == LegReturned) && !leg.fundingOutstanding() {
 			return s.contradicted(ctx, tx, instr, leg, outcome)
 		}
 		if amountMinor > 0 && amountMinor != leg.AmountMinor {
@@ -364,7 +397,8 @@ func (s *InstructionService) applyOutcome(ctx context.Context, tx InstructionTx,
 	return tx.UpdateStatus(ctx, instr)
 }
 
-// Cancel releases a new or failed instruction's allocation back to earnings.
+// Cancel releases a new or failed instruction's allocation back to earnings;
+// ErrFundingOutstanding while a failed leg's funding is not fully reversed.
 func (s *InstructionService) Cancel(ctx context.Context, id int64) error {
 	return s.Store.InTx(ctx, func(tx InstructionTx) error {
 		instr, err := tx.Lock(ctx, id)
@@ -373,6 +407,9 @@ func (s *InstructionService) Cancel(ctx context.Context, id int64) error {
 		}
 		if instr.Status != InstructionNew && instr.Status != InstructionFailed {
 			return fmt.Errorf("%w: instruction %d in state %s", ErrInstructionNotCancellable, id, instr.Status)
+		}
+		if leg := instr.fundedLeg(); leg != nil {
+			return fmt.Errorf("%w: instruction %d leg %d", ErrFundingOutstanding, id, leg.LegNo)
 		}
 		instr.Status = InstructionCancelled
 		if err := s.Allocator.Release(ctx, tx.Queries(), instr, instr.AmountMinor, ReleaseCancelled); err != nil {

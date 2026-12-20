@@ -60,6 +60,18 @@ func (i *Instruction) liveLeg() *InstructionLeg {
 	return nil
 }
 
+// fundedLeg is the latest leg when its bank payout failed with the funding
+// still in the payee's provider account.
+func (i *Instruction) fundedLeg() *InstructionLeg {
+	if len(i.Legs) == 0 {
+		return nil
+	}
+	if leg := &i.Legs[len(i.Legs)-1]; leg.fundingOutstanding() {
+		return leg
+	}
+	return nil
+}
+
 func (i *Instruction) nextLegNo() int32 {
 	next := int32(1)
 	for _, l := range i.Legs {

@@ -2,7 +2,6 @@ package notify
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"slices"
 	"sync"
@@ -68,17 +67,9 @@ func (q *Queue) EnqueueTx(ctx context.Context, tx port.TxQueryService, userID in
 	if err != nil {
 		return nil, err
 	}
-	var dataJSON any
-	if len(msg.Data) > 0 {
-		b, err := json.Marshal(msg.Data)
-		if err != nil {
-			return nil, fmt.Errorf("notify: marshal data: %w", err)
-		}
-		dataJSON = string(b)
-	}
-	var partnerID any
-	if msg.PartnerID > 0 {
-		partnerID = msg.PartnerID
+	dataJSON, partnerID, err := msg.columns()
+	if err != nil {
+		return nil, err
 	}
 	ids := make([]int64, 0, len(channels))
 	for _, channel := range channels {
@@ -91,6 +82,80 @@ func (q *Queue) EnqueueTx(ctx context.Context, tx port.TxQueryService, userID in
 	return ids, nil
 }
 
+// EnqueueManyTx queues msg for every user in userIDs inside the caller's
+// transaction, which must have merged WriteQueries(), and returns the number of
+// rows created. Preferences are read in one statement and the rows written in
+// another; spread staggers when they become available, in userIDs order.
+func (q *Queue) EnqueueManyTx(ctx context.Context, tx port.TxQueryService, userIDs []int, notificationType string, msg Message, spread Spread) (int, error) {
+	if len(userIDs) == 0 || notificationType == "" || msg.Title == "" || !spread.valid() {
+		return 0, ErrInvalidMessage
+	}
+	users := make([]int64, len(userIDs))
+	seen := make(map[int]bool, len(userIDs))
+	for i, id := range userIDs {
+		if id <= 0 || seen[id] {
+			return 0, ErrInvalidMessage
+		}
+		seen[id], users[i] = true, int64(id)
+	}
+	prefs := map[int][]channelPreference{}
+	if msg.Channel == "" {
+		res, err := tx.Query(ctx, qManyPreferences, users, notificationType)
+		if err != nil {
+			return 0, fmt.Errorf("notify: read preferences: %w", err)
+		}
+		for _, row := range res.Rows {
+			user := int(common.AsInt64(row[0]))
+			prefs[user] = append(prefs[user], channelPreference{common.AsString(row[1]), common.AsBool(row[2])})
+		}
+	}
+	dataJSON, partnerID, err := msg.columns()
+	if err != nil {
+		return 0, err
+	}
+	var (
+		ids, recipients []int64
+		channels        []string
+		delays          []float64
+	)
+	for i, userID := range userIDs {
+		resolved := []string{msg.Channel}
+		if msg.Channel == "" {
+			resolved = q.typeChannels(notificationType, prefs[userID])
+		}
+		if resolved, err = q.reachable(ctx, userID, resolved); err != nil {
+			return 0, err
+		}
+		for _, channel := range resolved {
+			ids = append(ids, tx.GenID())
+			recipients = append(recipients, users[i])
+			channels = append(channels, channel)
+			delays = append(delays, spread.delay(i))
+		}
+	}
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	if _, err := tx.Query(ctx, qInsertMany, partnerID, notificationType, msg.Title, common.NullIfEmpty(msg.Body), dataJSON, ids, recipients, channels, delays); err != nil {
+		return 0, fmt.Errorf("notify: insert notifications: %w", err)
+	}
+	return len(ids), nil
+}
+
+// EraseUserTx deletes userID's notifications inside the caller's transaction,
+// which must implement port.TxQueryCatalog (ErrTxCatalog otherwise). It has the
+// shape of an account-deletion step.
+func (q *Queue) EraseUserTx(ctx context.Context, tx port.TxQueryService, userID int64) error {
+	catalog, ok := tx.(port.TxQueryCatalog)
+	if !ok {
+		return ErrTxCatalog
+	}
+	if _, err := catalog.QueryService("notify", queries).Query(ctx, qEraseUser, userID); err != nil {
+		return fmt.Errorf("notify: erase user %d: %w", userID, err)
+	}
+	return nil
+}
+
 func (q *Queue) resolveChannels(ctx context.Context, qs port.QueryService, userID int, notificationType, explicit string) ([]string, error) {
 	if explicit != "" {
 		return q.reachable(ctx, userID, []string{explicit})
@@ -99,18 +164,31 @@ func (q *Queue) resolveChannels(ctx context.Context, qs port.QueryService, userI
 	if err != nil {
 		return nil, fmt.Errorf("notify: read preferences: %w", err)
 	}
-	preferred := make(map[string]bool, len(res.Rows))
+	prefs := make([]channelPreference, len(res.Rows))
+	for i, row := range res.Rows {
+		prefs[i] = channelPreference{common.AsString(row[0]), common.AsBool(row[1])}
+	}
+	return q.reachable(ctx, userID, q.typeChannels(notificationType, prefs))
+}
+
+type channelPreference struct {
+	channel string
+	enabled bool
+}
+
+// typeChannels resolves a type's channels for a user with the given preferences.
+func (q *Queue) typeChannels(notificationType string, prefs []channelPreference) []string {
+	preferred := make(map[string]bool, len(prefs))
 	var resolved []string
 	add := func(channel string) {
 		if channel != "" && !slices.Contains(resolved, channel) {
 			resolved = append(resolved, channel)
 		}
 	}
-	for _, row := range res.Rows {
-		channel, enabled := common.AsString(row[0]), common.AsBool(row[1])
-		preferred[channel] = enabled
-		if enabled {
-			add(channel)
+	for _, p := range prefs {
+		preferred[p.channel] = p.enabled
+		if p.enabled {
+			add(p.channel)
 		}
 	}
 	if q.Channels != nil {
@@ -125,7 +203,7 @@ func (q *Queue) resolveChannels(ctx context.Context, qs port.QueryService, userI
 			add(channel)
 		}
 	}
-	return q.reachable(ctx, userID, resolved)
+	return resolved
 }
 
 func (q *Queue) reachable(ctx context.Context, userID int, channels []string) ([]string, error) {

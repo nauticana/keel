@@ -80,6 +80,35 @@ func (m *memStore) Query(_ context.Context, name string, args ...any) (*model.Qu
 		m.rows[args[0].(int64)] = &memRow{id: args[0], userID: args[1].(int), partnerID: args[2],
 			notificationType: args[3].(string), channel: args[4].(string), title: args[5].(string),
 			body: asStr(args[6]), data: args[7], status: StatusPending}
+	case qManyPreferences:
+		type pref struct {
+			user    int
+			channel string
+		}
+		var found []pref
+		for k := range m.prefs {
+			if slices.Contains(args[0].([]int64), int64(k[0].(int))) && k[1] == args[1] {
+				found = append(found, pref{k[0].(int), k[2].(string)})
+			}
+		}
+		sort.Slice(found, func(i, j int) bool {
+			return found[i].user < found[j].user || found[i].user == found[j].user && found[i].channel < found[j].channel
+		})
+		for _, f := range found {
+			out.Rows = append(out.Rows, []any{int64(f.user), f.channel, m.prefs[[3]any{f.user, args[1], f.channel}]})
+		}
+	case qInsertMany:
+		ids, users, channels, delays := args[5].([]int64), args[6].([]int64), args[7].([]string), args[8].([]float64)
+		for i, id := range ids {
+			m.rows[id] = &memRow{id: id, userID: int(users[i]), partnerID: args[0], notificationType: args[1].(string),
+				channel: channels[i], title: args[2].(string), body: asStr(args[3]), data: args[4], status: StatusPending, delay: int(delays[i])}
+		}
+	case qEraseUser:
+		for id, r := range m.rows {
+			if int64(r.userID) == args[0].(int64) {
+				delete(m.rows, id)
+			}
+		}
 	case qPending:
 		var ids []int64
 		for id, r := range m.rows {

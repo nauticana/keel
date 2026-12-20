@@ -70,8 +70,8 @@ func TestGetPermission_UsesRegisteredQueryForKind(t *testing.T) {
 	if want := data.DefaultGrantCatalog.ReadQuery(model.PrincipalUser); qs.asked != want {
 		t.Errorf("queried %q, want %q", qs.asked, want)
 	}
-	if len(qs.args) != 1 || qs.args[0] != 7 {
-		t.Errorf("args = %v, want [7]", qs.args)
+	if len(qs.args) != 2 || qs.args[0] != 7 || qs.args[1] != false {
+		t.Errorf("args = %v, want [7 false]", qs.args)
 	}
 	if len(perms) != 1 || perms[0].ObjectName != "TABLE" || perms[0].Low != "user_account" {
 		t.Errorf("unexpected permissions %+v", perms)

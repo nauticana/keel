@@ -7,6 +7,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/nauticana/keel/model"
 	"github.com/nauticana/keel/port"
+	"github.com/nauticana/keel/tablog"
 )
 
 var txQueryCatalogs sync.Map
@@ -27,6 +28,15 @@ type TxQueryServicePgsql struct {
 	Tx          pgx.Tx
 	Queries     map[string]string
 	IdGenerator port.BigintGenerator
+	// Changes is the repository's change log; ChangeLog binds it to Tx.
+	Changes port.TableLogger
+}
+
+func (s *TxQueryServicePgsql) ChangeLog() port.TableLogger {
+	if logger, ok := s.Changes.(*tablog.TableLoggerPgsql); ok {
+		return logger.WithTx(s.Tx)
+	}
+	return s.Changes
 }
 
 func (s *TxQueryServicePgsql) Query(ctx context.Context, queryName string, args ...any) (*model.QueryResult, error) {
@@ -56,11 +66,13 @@ func (s *TxQueryServicePgsql) QueryService(catalogID string, queries map[string]
 		Tx:          s.Tx,
 		Queries:     cachedTransactionQueries(catalogID, queries),
 		IdGenerator: s.IdGenerator,
+		Changes:     s.Changes,
 	}
 }
 
 var (
 	_ port.TxQueryService = (*TxQueryServicePgsql)(nil)
 	_ port.TxQueryCatalog = (*TxQueryServicePgsql)(nil)
+	_ port.TxChangeLog    = (*TxQueryServicePgsql)(nil)
 	_ port.RowQuerier     = (*TxQueryServicePgsql)(nil)
 )

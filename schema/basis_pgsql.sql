@@ -63,6 +63,7 @@ CREATE TABLE IF NOT EXISTS constant_value (
     constant_id                          VARCHAR(60)   NOT NULL,
     value                                VARCHAR(80)   NOT NULL,
     caption                              VARCHAR(80)   NOT NULL,
+    display_order                        SMALLINT      NOT NULL DEFAULT 0,
     CONSTRAINT constant_value_pk PRIMARY KEY (constant_id, value)
 );
 
@@ -228,6 +229,7 @@ CREATE TABLE IF NOT EXISTS user_account (
     twofa_enabled                        BOOLEAN       DEFAULT FALSE,
     twofa_method                         CHAR(1)      ,
     twofa_secret                         VARCHAR(128) ,
+    twofa_pending_secret                 VARCHAR(128) ,
     twofa_backup_codes                   TEXT         ,
     twofa_enabled_at                     TIMESTAMP    ,
     twofa_last_step                      INTEGER       NOT NULL DEFAULT 0,
@@ -251,7 +253,7 @@ CREATE TABLE IF NOT EXISTS user_account_history (
     client_address                       VARCHAR(15)  ,
     actor_id                             BIGINT       ,
     CONSTRAINT user_account_history_pk PRIMARY KEY (user_id, action_time),
-    CONSTRAINT chk_user_account_history_action_type CHECK (action_type IN ('C', 'L', 'F', 'O', 'X', 'U', 'P', 'D', 'M', 'N', 'E', 'T', 'V'))
+    CONSTRAINT chk_user_account_history_action_type CHECK (action_type IN ('C', 'L', 'F', 'O', 'X', 'U', 'P', 'D', 'M', 'N', 'E', 'T', 'V', 'R'))
 );
 
 -- A legal hold on a user's data. While any hold of the user is unreleased,
@@ -296,6 +298,7 @@ CREATE TABLE IF NOT EXISTS user_refresh_token (
     session_max_seconds                  INTEGER      ,
     sign_in_method                       CHAR(1)      ,
     session_id                           BIGINT        NOT NULL,
+    second_factor_at                     TIMESTAMP    ,
     user_agent                           VARCHAR(400) ,
     client_ip                            VARCHAR(45)  ,
     device_hash                          CHAR(64)     ,
@@ -412,6 +415,7 @@ CREATE TABLE IF NOT EXISTS authorization_role (
     caption                              VARCHAR(80)   NOT NULL,
     partner_scoped                       BOOLEAN       NOT NULL DEFAULT FALSE,
     is_global                            BOOLEAN       NOT NULL DEFAULT FALSE,
+    requires_second_factor               BOOLEAN       NOT NULL DEFAULT FALSE,
     CONSTRAINT authorization_role_pk PRIMARY KEY (id),
     CONSTRAINT authorization_role_global_ck CHECK (NOT (partner_scoped AND is_global))
 );
@@ -1013,7 +1017,9 @@ INSERT INTO table_sequence_usage (table_name, column_name, sequence_name) VALUES
 -- billing — this row is per (user_id), the consumer cards a user has
 -- on file for in-bound payments. provider_token is the provider's
 -- reusable handle (Stripe PaymentMethod id, SetupIntent id, etc.);
--- raw card numbers / IBANs / SWIFT never land here.
+-- raw card numbers / IBANs / SWIFT never land here. provider_fingerprint
+-- is the provider's identifier of the underlying card or account, equal
+-- across the users who saved it.
 CREATE TABLE IF NOT EXISTS user_payment_method (
     id                                   BIGINT        NOT NULL,
     user_id                              BIGINT        NOT NULL,
@@ -1025,12 +1031,14 @@ CREATE TABLE IF NOT EXISTS user_payment_method (
     expiry_month                         SMALLINT     ,
     expiry_year                          SMALLINT     ,
     currency                             CHAR(3)      ,
+    provider_fingerprint                 VARCHAR(100) ,
     is_default                           BOOLEAN       NOT NULL DEFAULT FALSE,
     created_at                           TIMESTAMP     NOT NULL DEFAULT CURRENT_TIMESTAMP,
     CONSTRAINT user_payment_method_pk PRIMARY KEY (id),
     CONSTRAINT chk_user_payment_method_type CHECK (method_type IN ('card', 'bank', 'link', 'wallet', 'apple_pay', 'google_pay'))
 );
 CREATE INDEX IF NOT EXISTS idx_user_payment_method_user ON user_payment_method(user_id, is_default);
+CREATE INDEX IF NOT EXISTS idx_user_payment_method_fingerprint ON user_payment_method(provider, provider_fingerprint);
 
 CREATE SEQUENCE IF NOT EXISTS user_payment_method_seq INCREMENT BY 1 START WITH 1;
 INSERT INTO table_sequence_usage (table_name, column_name, sequence_name) VALUES ('user_payment_method', 'id', 'user_payment_method_seq') ON CONFLICT DO NOTHING;

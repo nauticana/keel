@@ -42,7 +42,7 @@ func (s *AbstractTableService) IsGlobalRole(ctx context.Context, userID int) boo
 	if s.AuthQuery == nil || userID <= 0 {
 		return false
 	}
-	res, err := s.AuthQuery.Query(ctx, QCheckGlobalRole, userID)
+	res, err := s.AuthQuery.Query(ctx, QCheckGlobalRole, userID, common.SecondFactorPassed(ctx))
 	if err != nil {
 		return false
 	}
@@ -55,6 +55,7 @@ func (s *AbstractTableService) CheckPermission(ctx context.Context, principal mo
 		return false, false
 	}
 	catalog := s.grants()
+	principal.SecondFactor = principal.SecondFactor || common.SecondFactorPassed(ctx)
 	args, err := catalog.Args(principal)
 	if err != nil {
 		return false, false

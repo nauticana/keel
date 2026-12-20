@@ -477,7 +477,7 @@ func TestInstructionApplyTransferEvent_ReleasedAllocationIsNotReopened(t *testin
 
 	f := newInstructionFixture(t)
 	instr := f.create(t, "k1", 1000)
-	f.provider.result = &InstantPayoutResult{ProviderPayoutID: "acct_1:po_1", ProviderFundingID: "tr_1", Status: "pending"}
+	f.provider.result = &InstantPayoutResult{ProviderPayoutID: "acct_1:po_1", Status: "pending"}
 	_, _ = f.svc.Execute(ctx, instr.ID)
 	if err := f.svc.ApplyTransferEvent(ctx, event(PayoutEventTransferFailed, "evt_f")); err != nil {
 		t.Fatal(err)
@@ -524,5 +524,90 @@ func TestInstructionResolveReview_PartialReversalCannotBecomeFailed(t *testing.T
 	_, err := f.svc.ResolveReview(ctx, instr.ID, ReviewResolutionRequest{Outcome: ReviewConfirmedFailed, ActorID: 9, Note: "checked", ProviderReference: "case-1"})
 	if !errors.Is(err, ErrInvalidReviewResolution) {
 		t.Fatalf("failed resolution after partial reversal err=%v, want ErrInvalidReviewResolution", err)
+	}
+}
+
+// fundedFailure leaves an instruction failed with its funding still in the payee's provider account.
+func (f *instructionFixture) fundedFailure(t *testing.T) *Instruction {
+	t.Helper()
+	instr := f.create(t, "k-funded", 1000)
+	f.provider.result = &InstantPayoutResult{ProviderPayoutID: "acct_1:po_1", ProviderFundingID: "tr_1", Status: "failed"}
+	if _, err := f.svc.Execute(context.Background(), instr.ID); err != nil {
+		t.Fatalf("Execute: %v", err)
+	}
+	return instr
+}
+
+func TestInstructionFundedFailure_IsNeitherFundedAgainNorCancelled(t *testing.T) {
+	ctx := context.Background()
+	f := newInstructionFixture(t)
+	instr := f.fundedFailure(t)
+	if _, err := f.svc.Retry(ctx, instr.ID); !errors.Is(err, ErrFundingOutstanding) {
+		t.Fatalf("retry without a resumer err=%v, want ErrFundingOutstanding", err)
+	}
+	if err := f.svc.Cancel(ctx, instr.ID); !errors.Is(err, ErrFundingOutstanding) {
+		t.Fatalf("cancel err=%v, want ErrFundingOutstanding", err)
+	}
+	if got := f.store.get(instr.ID); len(f.provider.requests) != 1 || len(got.Legs) != 1 || got.Status != InstructionFailed || len(f.allocator.released) != 0 {
+		t.Fatalf("requests=%d instruction=%+v released=%v", len(f.provider.requests), got, f.allocator.released)
+	}
+}
+
+func TestInstructionRetry_ResumesBankPayoutOfFundedLeg(t *testing.T) {
+	ctx := context.Background()
+	f := newInstructionFixture(t)
+	resumer := &fakeResumingProvider{fakeProvider: f.provider, resumeResult: &InstantPayoutResult{
+		ProviderPayoutID: "acct_1:po_2", ProviderFundingID: "tr_1", Status: "pending",
+	}}
+	f.svc.Providers = NewStaticProviderResolver(resumer)
+	instr := f.fundedFailure(t)
+	firstKey := f.store.get(instr.ID).Legs[0].IdempotencyKey
+	if _, err := f.svc.Retry(ctx, instr.ID); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	got := f.store.get(instr.ID)
+	if len(f.provider.requests) != 1 || len(resumer.resumedFunding) != 1 || resumer.resumedFunding[0] != "tr_1" {
+		t.Fatalf("retry must resume, not fund again: requests=%d resumed=%v", len(f.provider.requests), resumer.resumedFunding)
+	}
+	if len(got.Legs) != 1 || got.Status != InstructionPending || got.Legs[0].PayoutID != "acct_1:po_2" || got.Legs[0].IdempotencyKey == firstKey {
+		t.Fatalf("after retry: %+v", got)
+	}
+}
+
+func TestInstructionFundedFailure_ReversalReleasesAndPartialBlocksRetry(t *testing.T) {
+	ctx := context.Background()
+	f := newInstructionFixture(t)
+	f.svc.Providers = NewStaticProviderResolver(&fakeResumingProvider{fakeProvider: f.provider})
+	instr := f.fundedFailure(t)
+	reversed := func(id string, total int64) error {
+		return f.svc.ApplyTransferEvent(ctx, &PayoutWebhookEvent{Type: PayoutEventTransferReversed, Provider: ProviderCodeStripeConnect,
+			ProviderTransferID: "tr_1", RawEventID: id, AmountMinor: 1000, AmountReversedMinor: total})
+	}
+	if err := reversed("evt_1", 400); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.svc.Retry(ctx, instr.ID); !errors.Is(err, ErrFundingOutstanding) {
+		t.Fatalf("retry of partly reversed funding err=%v, want ErrFundingOutstanding", err)
+	}
+	if err := reversed("evt_2", 1000); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.store.get(instr.ID); got.Status != InstructionReversed || got.Legs[0].Status != LegReversed {
+		t.Fatalf("after full reversal: %+v", got)
+	}
+}
+
+func TestInstructionResolveReview_FundedFailureConfirmedPaid(t *testing.T) {
+	ctx := context.Background()
+	f := newInstructionFixture(t)
+	instr := f.fundedFailure(t)
+	req := ReviewResolutionRequest{Outcome: ReviewConfirmedFailed, ActorID: 9, Note: "provider schedule", ProviderReference: "po_auto"}
+	if _, err := f.svc.ResolveReview(ctx, instr.ID, req); !errors.Is(err, ErrInstructionNotReviewable) {
+		t.Fatalf("failed outcome err=%v, want ErrInstructionNotReviewable", err)
+	}
+	req.Outcome = ReviewConfirmedPaid
+	got, err := f.svc.ResolveReview(ctx, instr.ID, req)
+	if err != nil || got.Status != InstructionSettled || got.Legs[0].Status != LegSettled {
+		t.Fatalf("confirmed paid: %+v err=%v", got, err)
 	}
 }

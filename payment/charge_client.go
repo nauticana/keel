@@ -126,6 +126,7 @@ type stripePaymentIntent struct {
 	NextAction       *stripeNextAction `json:"next_action"`
 	LatestCharge     json.RawMessage   `json:"latest_charge"` // an id, or the charge object when expanded
 	LastPaymentError *stripeError      `json:"last_payment_error"`
+	Metadata         map[string]string `json:"metadata"`
 }
 
 type stripeError struct {
@@ -260,6 +261,9 @@ func intentResult(pi *stripePaymentIntent, manual bool) ChargeResult {
 		res.Status = ChargePending
 	case !manual && pi.Status == "succeeded":
 		res.Status = ChargeSucceeded
+	case pi.Status == "canceled":
+		res.Status = ChargeFailed
+		res.Error = "payment was cancelled"
 	case pi.LastPaymentError != nil:
 		res = declineResult(pi.LastPaymentError)
 		res.ProviderChargeID = pi.ID

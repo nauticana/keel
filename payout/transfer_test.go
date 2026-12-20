@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -546,6 +547,19 @@ func TestStripeConnect_ResumePayout_ValidatesAndReconciles(t *testing.T) {
 		t.Fatalf("res=%+v err=%v creates=%d, want reconciled po_old without a new create", res, err, creates)
 	}
 
+	// A payout made under another key is an earlier attempt: a new one is created.
+	existingPayouts = `{"data":[{"id":"po_failed","status":"failed","metadata":{"transfer_id":"tr_9","idempotency_key":"k0"}}]}`
+	res, err = p.ResumePayout(context.Background(), in, "tr_9")
+	if err != nil || res.ProviderPayoutID != "acct_x:po_7" || creates != 2 || !strings.Contains(createReq.body, "metadata%5Bidempotency_key%5D=k1") {
+		t.Fatalf("res=%+v err=%v creates=%d body=%s, want a new payout tagged with its key", res, err, creates, createReq.body)
+	}
+	// The same attempt's own failed payout is reported, not recreated.
+	existingPayouts = `{"data":[{"id":"po_failed","status":"failed","metadata":{"transfer_id":"tr_9","idempotency_key":"k1"}}]}`
+	res, err = p.ResumePayout(context.Background(), in, "tr_9")
+	if err != nil || res.Status != "failed" || creates != 2 {
+		t.Fatalf("res=%+v err=%v creates=%d, want the failed payout of this attempt", res, err, creates)
+	}
+
 	// A mismatched funding transfer is refused.
 	if _, err := p.ResumePayout(context.Background(), InstantPayoutInput{
 		ProviderAccountID: "acct_other", Amount: 500, Currency: "USD", Exponent: new(int16(2)), IdempotencyKey: "k1",
@@ -704,5 +718,25 @@ func TestOnboardingService_HandleWebhook_RoutesByProviderCode(t *testing.T) {
 	}
 	if err := svc.HandleWebhook(context.Background(), ProviderCodeAirwallex, nil, []byte(`{}`)); !errors.Is(err, ErrUnknownProvider) {
 		t.Fatalf("unserved code err=%v, want ErrUnknownProvider", err)
+	}
+}
+
+func TestStripeConnect_SetManualPayouts(t *testing.T) {
+	var req captureRequest
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		req = capture(r)
+		_, _ = w.Write([]byte(`{"id":"acct_x"}`))
+	}))
+	defer ts.Close()
+	p, _ := NewStripeConnectProvider("sk", "s", nil)
+	p.apiBase = ts.URL
+	if err := p.SetManualPayouts(context.Background(), "acct_x"); err != nil {
+		t.Fatal(err)
+	}
+	if req.method != http.MethodPost || req.path != "/v1/accounts/acct_x" || req.body != (url.Values{stripeManualPayouts: {"manual"}}).Encode() {
+		t.Fatalf("request = %+v", req)
+	}
+	if err := p.SetManualPayouts(context.Background(), ""); err == nil {
+		t.Fatal("blank account accepted")
 	}
 }

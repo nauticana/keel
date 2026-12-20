@@ -7,6 +7,10 @@ columns:
     type: VARCHAR(80)
   - name: caption
     type: VARCHAR(80)
+  - name: display_order
+    type: SMALLINT
+    default: "0"
+    comment: Position within the constant; ties sort by value
 primary_key: [constant_id, value]
 foreign_keys:
   - name: constant_values

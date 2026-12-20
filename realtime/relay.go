@@ -11,6 +11,7 @@ import (
 const (
 	relayUser    = "ws:user"
 	relayChannel = "ws:channel"
+	relayRevoke  = "ws:revoke"
 )
 
 type envelope struct {
@@ -28,6 +29,12 @@ func PublishUser(ctx context.Context, c cache.CacheService, userID int, payload 
 // PublishChannel delivers payload to every subscriber of channel, fleet-wide.
 func PublishChannel(ctx context.Context, c cache.CacheService, channel string, payload []byte) error {
 	return publish(ctx, c, relayChannel, envelope{Channel: channel, Payload: string(payload)})
+}
+
+// RevokeChannel ends userID's subscriptions to channel, fleet-wide. Call it
+// after the change that makes CanSubscribe refuse, which stops a new subscribe.
+func RevokeChannel(ctx context.Context, c cache.CacheService, channel string, userID int) error {
+	return publish(ctx, c, relayRevoke, envelope{UserID: userID, Channel: channel})
 }
 
 func publish(ctx context.Context, c cache.CacheService, topic string, env envelope) error {
@@ -55,6 +62,11 @@ func (h *Hub) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	revokes, err := h.Cache.Subscribe(ctx, relayRevoke)
+	if err != nil {
+		return err
+	}
+	go h.relay(revokes, func(e envelope) { h.revokeLocal(e.Channel, e.UserID) })
 	go h.relay(users, func(e envelope) { _ = h.deliverUser(e.UserID, []byte(e.Payload)) })
 	go h.relay(channels, func(e envelope) {
 		if err := h.deliverChannel(e.Channel, []byte(e.Payload)); err != nil {

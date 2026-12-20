@@ -41,6 +41,7 @@ type UserService interface {
 	UpdateProfile(userID int, firstName, lastName, locale string) error
 	CreateContactChange(userID int, channel, newValue string) (code int, err error)
 	ConfirmContactChange(userID int, channel, newValue string, code int) error
+	// CreateJWT signs the session after setting its SecondFactorRequired claim.
 	CreateJWT(u *model.UserSession) (string, error)
 	ParseJWT(tokenString string) (*model.UserSession, error)
 
@@ -103,7 +104,7 @@ type UserService interface {
 	RevokeRefreshToken(token string) error
 	// LogoutEverywhere revokes every active refresh token for a user — the
 	// "log out of all devices" button. Also invoked automatically by
-	// SetPassword / Setup2FA / Disable2FA / RevokeTrustedDevice as a
+	// SetPassword / RevokeTrustedDevice as a
 	// security-posture defense.
 	LogoutEverywhere(userID int) error
 	// RevokeAccessTokens rejects every access token (JWT) issued to the user
@@ -130,12 +131,27 @@ type UserService interface {
 	// user has an unreleased legal hold. Domain tables keyed on user_id are
 	// erased through the erasure package.
 	DeleteAccount(userID int, reason string) error
+	// CheckDeletable returns the reason DeleteAccount would refuse the account
+	// now (ErrLegalHold or an application's own), so a caller can ask before
+	// spending a re-authentication proof.
+	CheckDeletable(userID int) error
 
-	// 2FA (TOTP)
-	Setup2FA(userID int) (secret string, qrURI string, backupCodes []string, err error)
+	// 2FA (TOTP). Setup2FA issues a secret that stays pending, an active one
+	// still working, until Confirm2FA activates it on a current code and
+	// returns new backup codes (none for a wrong code). Confirm2FA and
+	// Disable2FA end every session but keepSession. Verify2FA returns
+	// ErrTwoFactorCodeUsed for a replayed code and ErrAccountUnavailable once
+	// failed attempts lock the account. Reset2FA is an administrator removing
+	// another account's second factor.
+	Setup2FA(userID int) (secret string, qrURI string, err error)
+	Confirm2FA(userID int, keepSession int64, code string) (backupCodes []string, err error)
 	Verify2FA(userID int, code string) (bool, error)
-	Disable2FA(userID int) error
+	Disable2FA(userID int, keepSession int64) error
+	Reset2FA(actorID, userID int, reason string) error
 	VerifyBackupCode(userID int, code string) (bool, error)
+	// MarkSecondFactor records on the session, and in session.TwoFactorVerifiedAt,
+	// that it passed a second factor; refreshes keep it.
+	MarkSecondFactor(session *model.UserSession) error
 
 	// Login token (short-lived, for 2FA flow)
 	CreateLoginToken(userID int, signInMethod string) (string, error)

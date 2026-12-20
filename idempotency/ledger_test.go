@@ -3,6 +3,7 @@ package idempotency
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -363,5 +364,29 @@ func TestPgsqlLedgerReclaimForReconciliation(t *testing.T) {
 	}
 	if args := db.args[qReconcile]; len(args) != 2 || args[0] != fence || args[1] != "k" {
 		t.Fatalf("reclaim args = %v", args)
+	}
+}
+
+func TestPgsqlLedgerPurgeNeedsAPrefixAndAnAge(t *testing.T) {
+	ctx := context.Background()
+	db := &scriptedDB{rows: map[string][][]any{qPurge: {{"notification:a"}, {"notification:b"}}}}
+	l := NewPgsqlLedger(db, 0)
+	n, err := l.Purge(ctx, "notification:", 36*time.Hour)
+	if err != nil || n != 2 {
+		t.Fatalf("n=%d err=%v, want 2 purged", n, err)
+	}
+	if args := db.args[qPurge]; args[0] != "notification:" || args[1] != float64(36*3600) {
+		t.Fatalf("args = %v", args)
+	}
+	if sql := pgsqlQueries[qPurge]; !strings.Contains(sql, "state_code = 'C'") {
+		t.Fatalf("purge must keep in-flight and unknown keys: %s", sql)
+	}
+	for name, call := range map[string]func() (int, error){
+		"no prefix": func() (int, error) { return l.Purge(ctx, "", time.Hour) },
+		"no age":    func() (int, error) { return l.Purge(ctx, "notification:", 0) },
+	} {
+		if _, err := call(); err == nil || len(db.names) != 1 {
+			t.Errorf("%s: err=%v queries=%d, want a refusal before any delete", name, err, len(db.names))
+		}
 	}
 }

@@ -12,7 +12,7 @@ import (
 	"github.com/nauticana/keel/user"
 )
 
-// partnerRepo answers every query with id 42 and keeps the arguments.
+// partnerRepo answers every query with id 42 and its row image, and keeps the arguments.
 type partnerRepo struct {
 	actionGrantDB
 	args    map[string][]any
@@ -21,7 +21,7 @@ type partnerRepo struct {
 
 func (p *partnerRepo) Query(_ context.Context, name string, args ...any) (*model.QueryResult, error) {
 	p.args[name] = args
-	return &model.QueryResult{Rows: [][]any{{int64(42)}}}, nil
+	return &model.QueryResult{Rows: [][]any{{int64(42), `{"id":42}`}}}, nil
 }
 func (p *partnerRepo) GenID() int64                   { return 0 }
 func (p *partnerRepo) Commit(context.Context) error   { p.commits++; return nil }

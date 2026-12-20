@@ -129,6 +129,9 @@ func (h *AbstractHandler) parseToken(token string) *model.UserSession {
 // from the request and Request itself is not shared across goroutines.
 func stashSession(r *http.Request, session *model.UserSession) {
 	ctx := context.WithValue(r.Context(), sessionCtxKey{}, session)
+	if session.TwoFactorVerifiedAt > 0 {
+		ctx = context.WithValue(ctx, common.SecondFactor, true)
+	}
 	*r = *r.WithContext(ctx)
 }
 
@@ -428,6 +431,11 @@ func (h *AbstractHandler) writeProblem(r *http.Request, w http.ResponseWriter, s
 		details = nil
 	} else if cause != "" {
 		h.logProblem(r, requestID, status, title, cause)
+	}
+	if status == http.StatusForbidden {
+		if lift := h.secondFactorCode(r); lift != "" {
+			code = lift
+		}
 	}
 	_ = common.WriteProblem(w, common.ProblemDetail{
 		Type:      "about:blank",

@@ -24,6 +24,10 @@ columns:
   - name: session_id
     type: BIGINT
     comment: Sign-in session of the token, carried through rotation
+  - name: second_factor_at
+    type: TIMESTAMP
+    nullable: true
+    comment: When the session passed a second factor, carried through rotation
   - name: user_agent
     type: VARCHAR(400)
     nullable: true

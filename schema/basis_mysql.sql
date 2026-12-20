@@ -67,6 +67,7 @@ CREATE TABLE IF NOT EXISTS constant_value (
     constant_id                          VARCHAR(60)   NOT NULL,
     value                                VARCHAR(80)   NOT NULL,
     caption                              VARCHAR(80)   NOT NULL,
+    display_order                        SMALLINT      NOT NULL DEFAULT 0,
     PRIMARY KEY (constant_id, value),
     CONSTRAINT constant_values FOREIGN KEY (constant_id) REFERENCES constant_header(id)
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -240,6 +241,7 @@ CREATE TABLE IF NOT EXISTS user_account (
     twofa_enabled                        TINYINT(1)    DEFAULT 0,
     twofa_method                         CHAR(1)      ,
     twofa_secret                         VARCHAR(128) ,
+    twofa_pending_secret                 VARCHAR(128) ,
     twofa_backup_codes                   TEXT         ,
     twofa_enabled_at                     DATETIME     ,
     twofa_last_step                      INT           NOT NULL DEFAULT 0,
@@ -265,7 +267,7 @@ CREATE TABLE IF NOT EXISTS user_account_history (
     PRIMARY KEY (user_id, action_time),
     CONSTRAINT user_historic_actions FOREIGN KEY (user_id) REFERENCES user_account(id),
     CONSTRAINT user_history_actors FOREIGN KEY (actor_id) REFERENCES user_account(id),
-    CONSTRAINT chk_user_account_history_action_type CHECK (action_type IN ('C', 'L', 'F', 'O', 'X', 'U', 'P', 'D', 'M', 'N', 'E', 'T', 'V'))
+    CONSTRAINT chk_user_account_history_action_type CHECK (action_type IN ('C', 'L', 'F', 'O', 'X', 'U', 'P', 'D', 'M', 'N', 'E', 'T', 'V', 'R'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 
 -- A legal hold on a user's data. While any hold of the user is unreleased,
@@ -310,6 +312,7 @@ CREATE TABLE IF NOT EXISTS user_refresh_token (
     session_max_seconds                  INT          ,
     sign_in_method                       CHAR(1)      ,
     session_id                           BIGINT        NOT NULL,
+    second_factor_at                     DATETIME     ,
     user_agent                           VARCHAR(400) ,
     client_ip                            VARCHAR(45)  ,
     device_hash                          CHAR(64)     ,
@@ -418,6 +421,7 @@ CREATE TABLE IF NOT EXISTS authorization_role (
     caption                              VARCHAR(80)   NOT NULL,
     partner_scoped                       TINYINT(1)    NOT NULL DEFAULT 0,
     is_global                            TINYINT(1)    NOT NULL DEFAULT 0,
+    requires_second_factor               TINYINT(1)    NOT NULL DEFAULT 0,
     PRIMARY KEY (id),
     CONSTRAINT authorization_role_global_ck CHECK (NOT (partner_scoped AND is_global))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
@@ -1028,7 +1032,9 @@ CREATE INDEX idx_payment_method_default ON payment_method(partner_id, is_default
 -- billing — this row is per (user_id), the consumer cards a user has
 -- on file for in-bound payments. provider_token is the provider's
 -- reusable handle (Stripe PaymentMethod id, SetupIntent id, etc.);
--- raw card numbers / IBANs / SWIFT never land here.
+-- raw card numbers / IBANs / SWIFT never land here. provider_fingerprint
+-- is the provider's identifier of the underlying card or account, equal
+-- across the users who saved it.
 CREATE TABLE IF NOT EXISTS user_payment_method (
     id                                   BIGINT        NOT NULL,
     user_id                              BIGINT        NOT NULL,
@@ -1040,6 +1046,7 @@ CREATE TABLE IF NOT EXISTS user_payment_method (
     expiry_month                         SMALLINT     ,
     expiry_year                          SMALLINT     ,
     currency                             CHAR(3)      ,
+    provider_fingerprint                 VARCHAR(100) ,
     is_default                           TINYINT(1)    NOT NULL DEFAULT 0,
     created_at                           DATETIME      NOT NULL DEFAULT CURRENT_TIMESTAMP,
     PRIMARY KEY (id),
@@ -1048,6 +1055,7 @@ CREATE TABLE IF NOT EXISTS user_payment_method (
     CONSTRAINT chk_user_payment_method_type CHECK (method_type IN ('card', 'bank', 'link', 'wallet', 'apple_pay', 'google_pay'))
 ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci;
 CREATE INDEX idx_user_payment_method_user ON user_payment_method(user_id, is_default);
+CREATE INDEX idx_user_payment_method_fingerprint ON user_payment_method(provider, provider_fingerprint);
 
 -- User ↔ provider-customer token, one row per (user, provider); the user-payer sibling of partner_billing_customer.
 CREATE TABLE IF NOT EXISTS user_billing_customer (

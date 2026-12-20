@@ -102,7 +102,7 @@ func (r *AbstractRepository) IsGlobalRole(ctx context.Context, userID int) bool 
 	if userID <= 0 || r.AuthQuery == nil {
 		return false
 	}
-	res, err := r.AuthQuery.Query(ctx, QCheckGlobalRole, userID)
+	res, err := r.AuthQuery.Query(ctx, QCheckGlobalRole, userID, common.SecondFactorPassed(ctx))
 	if err != nil {
 		return false
 	}
@@ -117,6 +117,7 @@ func (r *AbstractRepository) CheckActionPermission(ctx context.Context, principa
 		return false, false
 	}
 	catalog := r.Grants()
+	principal.SecondFactor = principal.SecondFactor || common.SecondFactorPassed(ctx)
 	args, err := catalog.Args(principal)
 	if err != nil {
 		return false, false
@@ -140,6 +141,7 @@ func (r *AbstractRepository) ActionGrants(ctx context.Context, principal model.P
 		return model.GrantSet{}, fmt.Errorf("data: authorization query service is not initialized")
 	}
 	catalog := r.Grants()
+	principal.SecondFactor = principal.SecondFactor || common.SecondFactorPassed(ctx)
 	args, err := catalog.Args(principal)
 	if err != nil {
 		return model.GrantSet{}, err

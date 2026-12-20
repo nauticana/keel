@@ -34,6 +34,13 @@ type TableLogger interface {
 	Close()
 }
 
+// TxChangeLog is an optional transaction capability: the change log writing
+// through the transaction, so a record commits with the change it describes.
+// Nil when no change log is configured.
+type TxChangeLog interface {
+	ChangeLog() TableLogger
+}
+
 // ChangeQuerier is the optional query-style read side; the file logger does not implement it, so
 // consumers that need it assert for it at composition time rather than fail on first read.
 type ChangeQuerier interface {

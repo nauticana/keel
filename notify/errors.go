@@ -10,6 +10,7 @@ var (
 	ErrInvalidMessage = errors.New("notify: user, notification type and title are required")
 	ErrInvalidChannel = errors.New("notify: notification type and channel are required")
 	ErrNoSender       = errors.New("notify: worker has no Sender")
+	ErrTxCatalog      = errors.New("notify: transaction cannot bind the notify query catalog")
 )
 
 // Status codes for notification.status.

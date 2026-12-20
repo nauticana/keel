@@ -305,6 +305,14 @@ POST /public/login/local   (or /public/login/gmail)
   Response: { "twoFactorRequired": true, "twoFactorMethod": "email", "loginToken": "12345678" }
 ```
 
+One-time-code (`VerifyOTP`) and social (`LoginSocial`) sign-ins answer the same `twoFactorRequired` response for an account with 2FA on an untrusted device when `second_factor_all_methods` is on (default `false`: they prove possession and sign in directly).
+
+### Second factor of a session
+
+A session that passed a TOTP or backup code carries the time in `UserSession.TwoFactorVerifiedAt` (JWT claim, unix seconds). It is stored on the sign-in session (`user_refresh_token.second_factor_at`), so refreshes keep it; a trusted-device sign-in and the emailed step-up code do not set it. `POST /api/user/2fa/verify {"code"}` lets a signed-in session pass its second factor and answers `{"valid": true, "token"}`, the session's new access token.
+
+A role with `authorization_role.requires_second_factor` grants nothing to a session that has not passed one: the permission checks (`CheckPermission`, `CheckActionPermission`, `ActionGrants`, `IsGlobalRole`, the client cache's `Permissions`) leave its grants out. The session's state reaches them through the request context (`common.SecondFactor`, set by `SSOMiddleware` and `ParseSession`, also `CallerSession.SecondFactor`) or `model.Principal.SecondFactor`; a context without it, such as a worker's, is treated as not passed. Access tokens carry `SecondFactorRequired` when the user held such a role at minting, and a 403 written for that session before it passed a second factor has the code `second_factor_required`, so the client knows to send the user to setup or verification. No keel role is flagged; an application flags its own in its seed.
+
 When `twoFactorRequired` is `true`, the frontend redirects to a 2FA verification page and submits the code via the public verify endpoint. The verify request opts into device trust with `trustDevice:true` + an optional human-readable `deviceName`; on success the server sets the `keel_td` cookie.
 
 ### Refresh tokens
@@ -318,7 +326,7 @@ POST /public/token/refresh  { "refreshToken": "…" }
 POST /public/logout         { "refreshToken": "…" }   → 200, token revoked
 ```
 
-Refresh rotates: the presented token is revoked and the response carries its replacement, so a replayed token fails. `/api/user/logout-everywhere`, 2FA changes, and password changes revoke every refresh token for the user; the access token stays valid until its own expiry.
+Refresh rotates: the presented token is revoked and the response carries its replacement, so a replayed token fails. `/api/user/logout-everywhere` and password changes revoke every refresh token for the user, and confirming or disabling 2FA every one but the caller's session; the access token stays valid until its own expiry.
 
 ### Sign-in sessions and devices
 
@@ -345,9 +353,10 @@ A sign-in starts a session whose id (`UserSession.SessionID`, the JWT `sid` clai
 
 | Method | Path | Description |
 |--------|------|-------------|
-| POST | `/api/user/2fa/setup` | Generate TOTP secret, QR URI, and 10 backup codes. **Side effect:** revokes all active refresh tokens (user re-auths on next refresh). |
-| POST | `/api/user/2fa/verify` | Confirm 2FA setup by verifying a TOTP code |
-| POST | `/api/user/2fa/disable` | Disable 2FA (requires the password and a current TOTP code). **Side effect:** revokes all active refresh tokens. |
+| POST | `/api/user/2fa/setup` | Issue a TOTP secret and QR URI. The secret is pending until confirmed; an active authenticator keeps working and replacing it needs a current `twoFactorCode` of it. Works for an account without an email (the label falls back to the phone, then the user name). |
+| POST | `/api/user/2fa/confirm` | Activate the pending secret with a code of it (`{"code"}`); answers the 10 backup codes and a new access `token`. Ends the user's other sessions. 409 `second_factor_not_set_up` when nothing is pending. |
+| POST | `/api/user/2fa/verify` | Pass the second factor in a signed-in session; answers a new access `token` |
+| POST | `/api/user/2fa/disable` | Disable 2FA: a current TOTP `code` plus the `password` or a `reauthCode`. Ends the user's other sessions. |
 | GET | `/api/user/trusted-device/list` | List trusted devices for the authenticated user |
 | POST | `/api/user/trusted-device/revoke` | Revoke a trusted device by ID. **Side effect:** revokes all active refresh tokens. |
 | GET | `/api/user/sessions` | List live sign-in sessions, marking the caller's |
@@ -355,13 +364,15 @@ A sign-in starts a session whose id (`UserSession.SessionID`, the JWT `sid` clai
 | POST | `/api/user/logout-everywhere` | Revoke every active refresh token (user will re-auth on every device) |
 | DELETE | `/api/user/account` | Soft-delete the caller's account (anonymize + cascade revoke). Body `{reason}` optional, at most 80 characters (400 otherwise, checked before the re-authentication proof is spent). Returns 204. |
 
+A replayed TOTP code answers 401 `second_factor_code_used` and an account locked by failed attempts 403 `account_unavailable` (`user.ErrTwoFactorCodeUsed`, `user.ErrAccountUnavailable`); a backup code works once. An administrator removes another account's second factor with the `reset-2fa` table action of `user_account` (`USER_ACCOUNT`/`RESET-2FA`, parameter `reason`; `UserService.Reset2FA`), which ends that account's sessions and records the actor in `user_account_history`.
+
 2FA setup, logout-everywhere, account deletion and `LinkSocial` need re-authentication in the body (`handler.RecentAuth`): `password`, a current `twoFactorCode`, or a `reauthCode` sent by `POST /api/user/reauth/send` (below), so users who sign in only by one-time code or a social provider can still pass. A `reauthCode` is single-use, bound to the `reauth` purpose, and refused with 403 where the SSO policy refuses OTP sign-in.
 
 **Self-service profile (`ProfileHandler`)** -- a logged-in user editing their own account. Construct with a `port.NotificationSender`; mount the routes returned by `GetAuthRoutes()` behind your JWT middleware. Name/locale apply immediately; email/phone are verify-before-apply (a code is sent to the NEW value, change lands on confirm). If `Notify` is nil, phone change returns 503 so email change can ship before an SMS provider is wired.
 
 | Method | Path | Description |
 |--------|------|-------------|
-| GET | `/api/user/profile` | Read own profile: `firstName`/`lastName`/`email`/`phoneNumber`/`language`/`twoFactorEnabled` |
+| GET | `/api/user/profile` | Read own profile: `firstName`/`lastName`/`email`/`phoneNumber`/`language`/`twoFactorEnabled`, plus the members `ProfileHandler.Extend(ctx, session, profile)` adds |
 | POST | `/api/user/profile` | Update own `firstName`/`lastName`/`locale` immediately |
 | POST | `/api/user/profile/email` | Request email change — code sent to the new email. Body `{value}` |
 | POST | `/api/user/profile/email/confirm` | Apply email change. Body `{value, code}` |
@@ -370,7 +381,7 @@ A sign-in starts a session whose id (`UserSession.SessionID`, the JWT `sid` clai
 
 ### Session security policy
 
-Password changes, 2FA setup or removal, and trusted-device revocation invalidate every active refresh token for the user. `SingleDeviceOnly` enforces one active session by revoking other sessions at sign-in; `MaxActiveSessionsPerUser` bounds active sessions when multiple devices are allowed.
+Password changes and trusted-device revocation invalidate every active refresh token for the user; confirming or removing 2FA invalidates those of every session but the caller's. `SingleDeviceOnly` enforces one active session by revoking other sessions at sign-in; `MaxActiveSessionsPerUser` bounds active sessions when multiple devices are allowed.
 
 ### Registering Public Routes
 
@@ -434,15 +445,23 @@ These tables must exist (defined in `schema/core/`):
 
 | Table | Purpose |
 |-------|---------|
-| `user_account` | `twofa_enabled`, `twofa_method`, `twofa_secret`, `twofa_backup_codes`, `twofa_enabled_at`, `passtext` (nullable — NULL = social/OTP-only), `deleted_at` (nullable — set by `DeleteAccount`), `status` (`A`/`X`/`E`/`S`/`I`/`D`). |
+| `user_account` | `twofa_enabled`, `twofa_method`, `twofa_secret`, `twofa_pending_secret`, `twofa_backup_codes`, `twofa_enabled_at`, `passtext` (nullable — NULL = social/OTP-only), `deleted_at` (nullable — set by `DeleteAccount`), `status` (`A`/`X`/`E`/`S`/`I`/`D`). |
+| `user_refresh_token` | `session_id`, `second_factor_at`, carried through rotation |
 | `user_trusted_device` | `device_fingerprint`, `device_name`, `trusted_at`, `expires_at` (30-day), `last_seen_at` |
 | `user_registration` | Reused for login tokens (`payload='LOGIN'`, 5-minute expiry) |
 
+Generic REST does not write the identity and sign-in columns of `user_account` (`column_display_attribute`): `user_email` and `phone` are set on create only and change through the profile's verify-before-apply flow, and the 2FA columns, `passdate`, the sign-in counters, `lock_time`, `tokens_valid_after` and `deleted_at` are never written.
+
 ### Account-deletion semantics
 
-`DeleteAccount` is a **soft delete**, not a hard DELETE. Ride history, invoices, payment records, audit rows — anything that FK's back to `user_account(id)` — stays pointing at the same row. What changes: PII is anonymized (`first_name`→`Deleted`, `last_name`→`User`, `user_email`→`deleted+<id>@local.invalid`, `phone`→NULL, `passtext`→NULL, 2FA cleared, `user_name`→`deleted-<id>`), status flips to `'D'`, `deleted_at` stamps, all refresh tokens revoked, trusted devices deleted, social-provider links deleted and the provider grants they kept revoked (see Revoking Sign in with Apple), `UserActivityDelete` history row written with the supplied reason.
+`DeleteAccount` is a **soft delete**, not a hard DELETE. Ride history, invoices, payment records, audit rows — anything that FK's back to `user_account(id)` — stays pointing at the same row. What changes: PII is anonymized (`first_name`→`Deleted`, `last_name`→`User`, `user_email`→`deleted+<id>@local.invalid`, `phone`→NULL, `passtext`→NULL, 2FA cleared, `user_name`→`deleted-<id>`), status flips to `'D'`, `deleted_at` stamps, all refresh tokens revoked, trusted devices and inbox notifications (`user_notification`) deleted, social-provider links deleted and the provider grants they kept revoked (see Revoking Sign in with Apple), `UserActivityDelete` history row written with the supplied reason.
 
-`DeleteAccount` also sets `user_account.tokens_valid_after`, so `ParseJWT` rejects every access token issued before it (`RevokeAccessTokens` does this alone; nodes cache the cutoff for `access_revocation_cache_ttl` seconds and fail closed when it cannot be read). It refuses with `user.ErrLegalHold` (409 on the account endpoint) while `user_legal_hold` has an unreleased row for the user. `OnDeleted(ctx, tx, userID)`, when set, runs inside the deletion transaction and its error rolls the deletion back; set it to `approval.Service.WithdrawForUser` to withdraw the user's pending approval requests. For a full, audited erasure across application tables, see the `erasure` package.
+`DeleteAccount` also sets `user_account.tokens_valid_after`, so `ParseJWT` rejects every access token issued before it (`RevokeAccessTokens` does this alone; nodes cache the cutoff for `access_revocation_cache_ttl` seconds and fail closed when it cannot be read). It refuses with `user.ErrLegalHold` (409 on the account endpoint) while `user_legal_hold` has an unreleased row for the user. Three optional hooks on `LocalUserService` let an application take part:
+
+- `Deletable(ctx, userID)` can refuse a deletion. `CheckDeletable` returns the legal hold or this hook's error, and the account endpoint asks it before the re-authentication proof is spent, answering the error's registered status and code (`RegisterErrorCode`).
+- `OnDeleted` is a list of steps `(ctx, tx, userID)` run in order inside the deletion transaction; an error rolls the deletion back. `approval.Service.WithdrawForUser` and `notify.Queue.EraseUserTx` are such steps.
+- `AfterDeleted` is a list of steps `(ctx, userID)` run once the deletion is committed, for work outside the database such as removing stored objects; a failure is journaled.
+ For a full, audited erasure across application tables, see the `erasure` package.
 
 Consumers that own domain tables cascading off `user_id` (e.g. profiles, history rows, payment records) should implement their own `DeleteAccount` wrapper that runs keel's method plus their cascade in a coordinated flow.
 

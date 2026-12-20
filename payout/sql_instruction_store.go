@@ -76,8 +76,8 @@ VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, CURRENT_TIMESTAMP)`,
 
 	qInstructionLegUpdate: `
 UPDATE payout_instruction_leg
-   SET provider_funding_id = ?, provider_payout_id = ?, status = ?, reversed_minor = ?,
-       attempts = ?, failure_reason = ?, updated_at = CURRENT_TIMESTAMP
+   SET provider_idempotency_key = ?, provider_funding_id = ?, provider_payout_id = ?, status = ?,
+       reversed_minor = ?, attempts = ?, failure_reason = ?, updated_at = CURRENT_TIMESTAMP
  WHERE instruction_id = ? AND leg_no = ?`,
 
 	qInstructionEventRecord: `

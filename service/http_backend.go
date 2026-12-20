@@ -509,7 +509,11 @@ func (h *HttpBackend) SSOMiddleware(next http.Handler) http.Handler {
 			http.Error(w, "User account is not associated with a business partner", http.StatusForbidden)
 			return
 		}
-		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), common.UserID, int64(session.Id))))
+		ctx := context.WithValue(r.Context(), common.UserID, int64(session.Id))
+		if session.TwoFactorVerifiedAt > 0 {
+			ctx = context.WithValue(ctx, common.SecondFactor, true)
+		}
+		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
 

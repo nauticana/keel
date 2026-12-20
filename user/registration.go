@@ -465,23 +465,34 @@ func (r *RegistrationService) CreatePartnerFor(ctx context.Context, setup *Partn
 	return partnerID, err
 }
 
-// addPartnerTx inserts the partner and its address and returns the partner id.
+// addPartnerTx inserts the partner and its address, records both for the
+// context's caller in the change log, and returns the partner id.
 func (r *RegistrationService) addPartnerTx(ctx context.Context, tx port.TxQueryService, setup *PartnerSetup) (int64, error) {
 	ids, err := tx.Query(ctx, qAddPartner, strings.TrimSpace(setup.PartnerCaption))
 	if err != nil {
 		return 0, fmt.Errorf("add partner: %w", err)
 	}
-	if len(ids.Rows) == 0 {
-		return 0, errors.New("add partner: no id returned")
+	if len(ids.Rows) == 0 || len(ids.Rows[0]) < 2 {
+		return 0, errors.New("add partner: no row returned")
 	}
 	partnerID := common.AsInt64(ids.Rows[0][0])
+	caller, _ := common.CallerSessionFromContext(ctx)
+	changes := data.ChangeRecorder{DB: r.Repo}
+	if err := changes.Record(ctx, tx, "business_partner", model.ChangeInsert, partnerID, int(caller.UserID),
+		[]any{strconv.FormatInt(partnerID, 10), ids.Rows[0][1]}); err != nil {
+		return 0, err
+	}
 	country, state := setup.region()
 	latitude, longitude := setup.coordinates()
-	if _, err := tx.Query(ctx, qAddAddress, partnerID, setup.Address, nullIfBlank(setup.City), nullIfEmpty(state),
-		nullIfBlank(setup.Zipcode), nullIfEmpty(country), nullIfBlank(setup.Phone), latitude, longitude); err != nil {
+	address, err := tx.Query(ctx, qAddAddress, partnerID, setup.Address, nullIfBlank(setup.City), nullIfEmpty(state),
+		nullIfBlank(setup.Zipcode), nullIfEmpty(country), nullIfBlank(setup.Phone), latitude, longitude)
+	if err != nil {
 		return 0, fmt.Errorf("add address: %w", err)
 	}
-	return partnerID, nil
+	if len(address.Rows) == 0 {
+		return 0, errors.New("add address: no row returned")
+	}
+	return partnerID, changes.Record(ctx, tx, "partner_address", model.ChangeInsert, partnerID, int(caller.UserID), address.Rows[0])
 }
 
 func (r *RegistrationService) createPartnerTx(ctx context.Context, tx port.TxQueryService, userID int64, setup *PartnerSetup,

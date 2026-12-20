@@ -10,6 +10,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -222,6 +223,9 @@ func TestStripeConnect_StartOnboarding_RequestShape(t *testing.T) {
 	}
 	if !strings.Contains(acctReq.body, "type=express") {
 		t.Errorf("acct body missing type=express: %s", acctReq.body)
+	}
+	if !strings.Contains(acctReq.body, (url.Values{stripeManualPayouts: {"manual"}}).Encode()) {
+		t.Errorf("acct body missing the manual payout schedule: %s", acctReq.body)
 	}
 	if !strings.Contains(acctReq.body, "email=u%40example.com") {
 		t.Errorf("acct body missing email: %s", acctReq.body)

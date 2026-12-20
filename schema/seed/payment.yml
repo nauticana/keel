@@ -78,6 +78,7 @@ seeds:
     rows:
       - [payment_method, created_at, R]
       - [user_payment_method, created_at, R]
+      - [user_payment_method, provider_fingerprint, S]
   - table: authorization_role_permission
     columns: [role_id, authorization_object_id, action, low_limit]
     rows:

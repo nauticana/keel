@@ -6,7 +6,9 @@ comment: |
   billing — this row is per (user_id), the consumer cards a user has
   on file for in-bound payments. provider_token is the provider's
   reusable handle (Stripe PaymentMethod id, SetupIntent id, etc.);
-  raw card numbers / IBANs / SWIFT never land here.
+  raw card numbers / IBANs / SWIFT never land here. provider_fingerprint
+  is the provider's identifier of the underlying card or account, equal
+  across the users who saved it.
 columns:
   - name: id
     type: BIGINT
@@ -33,6 +35,9 @@ columns:
   - name: currency
     type: CHAR(3)
     nullable: true
+  - name: provider_fingerprint
+    type: VARCHAR(100)
+    nullable: true
   - name: is_default
     type: BOOLEAN
     default: "FALSE"
@@ -49,6 +54,8 @@ sequence:
 indexes:
   - name: idx_user_payment_method_user
     columns: [user_id, is_default]
+  - name: idx_user_payment_method_fingerprint
+    columns: [provider, provider_fingerprint]
 foreign_keys:
   - name: user_payment_method_users
     columns: [user_id]

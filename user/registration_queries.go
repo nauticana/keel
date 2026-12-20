@@ -53,13 +53,14 @@ INSERT INTO business_partner
  (id, caption)
 VALUES
  (nextval('business_partner_seq'), ?)
-RETURNING id
+RETURNING id, CAST(TO_JSONB(business_partner) AS TEXT)
 `,
 	qAddAddress: `
 INSERT INTO partner_address
  (partner_id, address, city, state, zipcode, country, phone, latitude, longitude)
 VALUES
  (?, ?, ?, ?, ?, ?, ?, ?, ?)
+RETURNING CONCAT_WS('/', partner_id, address), CAST(TO_JSONB(partner_address) AS TEXT)
 `,
 	qCountryExists: "SELECT 1 FROM country WHERE id = ?",
 	qStateExists:   "SELECT 1 FROM state WHERE country_id = ? AND id = ?",

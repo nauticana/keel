@@ -4,11 +4,14 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/nauticana/keel/common"
 	"github.com/nauticana/keel/domain"
 	"github.com/nauticana/keel/model"
 	"github.com/nauticana/keel/payment"
@@ -17,6 +20,7 @@ import (
 
 // regStore stands in for the registration tables, driven by query name.
 type regStore struct {
+	changes     fakeChangeLog
 	pending     map[string]*pendingRow // email → latest pending code
 	plans       map[string][]any       // plan → {currency, activation_mode}
 	prices      map[string][][]any
@@ -106,9 +110,11 @@ func (s *regStore) Query(_ context.Context, name string, args ...any) (*model.Qu
 			out.Rows = [][]any{{e, true}}
 		}
 	case qAddPartner:
-		out.Rows = [][]any{{s.GenID()}}
+		id := s.GenID()
+		out.Rows = [][]any{{id, fmt.Sprintf(`{"id":%d,"caption":%q}`, id, args[0])}}
 	case qAddAddress:
 		s.address = args
+		out.Rows = [][]any{{fmt.Sprintf("%d/%s", args[0], args[1]), fmt.Sprintf(`{"partner_id":%d}`, args[0])}}
 	case qCountryExists:
 		if s.regions[args[0].(string)] {
 			out.Rows = [][]any{{1}}
@@ -158,6 +164,12 @@ func (r regRepo) GetQueryService(context.Context, map[string]string) port.QueryS
 func (r regRepo) BeginTx(context.Context, map[string]string) (port.TxQueryService, error) {
 	return r.store, nil
 }
+
+// Only business_partner logs changes, as in the seed.
+func (r regRepo) GetTableDefinition(name string) *model.TableDefinition {
+	return &model.TableDefinition{TableName: name, LogChanges: name == "business_partner"}
+}
+func (r regRepo) ChangeLog() port.TableLogger { return &r.store.changes }
 
 // regUsers is the part of UserService registration uses.
 type regUsers struct {
@@ -748,9 +760,14 @@ func TestCreatePartnerForWritesOnlyThePartnerAndAddress(t *testing.T) {
 	svc, _, _ := newRegistration(store)
 	ctx := context.Background()
 	setup := &PartnerSetup{PartnerCaption: "Ops Co", Address: "1 Main St", Country: "us", State: "ca", Latitude: 36.7, Longitude: -119.8}
-	id, err := svc.CreatePartnerFor(ctx, setup)
+	id, err := svc.CreatePartnerFor(common.WithCallerSession(ctx, common.CallerSession{UserID: 4}), setup)
 	if err != nil || id <= 0 {
 		t.Fatalf("CreatePartnerFor = %d, %v", id, err)
+	}
+	logged := store.changes.changes
+	if len(logged) != 1 || logged[0].TableName != "business_partner" || logged[0].RecordKey != strconv.FormatInt(id, 10) ||
+		logged[0].CreatedBy != 4 || logged[0].PartnerID != id || logged[0].NewData["caption"] != "Ops Co" {
+		t.Fatalf("change log = %+v", logged)
 	}
 	if a := store.address; a[0] != id || a[1] != "1 Main St" || a[3] != "CA" || a[5] != "US" || a[7] != 36.7 {
 		t.Fatalf("address args = %#v", a)

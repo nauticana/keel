@@ -403,4 +403,7 @@ var (
 	ErrInstructionNotRetryable   = errors.New("payout: payout instruction cannot be retried in its current state")
 	ErrInstructionNotReviewable  = errors.New("payout: payout instruction is not in manual review")
 	ErrInvalidReviewResolution   = errors.New("payout: invalid manual review resolution")
+	// ErrFundingOutstanding: a failed leg's funding is still in the payee's
+	// provider account, so the instruction can be neither funded again nor cancelled.
+	ErrFundingOutstanding = errors.New("payout: funding of the failed payout is still outstanding")
 )

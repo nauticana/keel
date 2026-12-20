@@ -22,8 +22,10 @@ type CallerSession struct {
 	PartnerID int64
 	UserID    int64
 	APIKeyID  int64
-	Scopes    []string
-	RequestID string
+	// SecondFactor: the user's sign-in session passed a second factor.
+	SecondFactor bool
+	Scopes       []string
+	RequestID    string
 	// Location is the client's zone for server-rendered output; UTC when the request sent none.
 	Location *time.Location
 }
@@ -39,6 +41,7 @@ func CallerSessionFromContext(ctx context.Context) (CallerSession, error) {
 	s.PartnerID, _ = ctx.Value(PartnerID).(int64)
 	s.UserID, _ = ctx.Value(UserID).(int64)
 	s.APIKeyID, _ = ctx.Value(ApiKeyID).(int64)
+	s.SecondFactor = SecondFactorPassed(ctx)
 	if raw, ok := ctx.Value(Scopes).(string); ok {
 		s.Scopes = strings.FieldsFunc(raw, func(r rune) bool { return r == ' ' || r == ',' })
 	}
@@ -79,11 +82,20 @@ func WithCallerSession(ctx context.Context, s CallerSession) context.Context {
 	if s.APIKeyID > 0 {
 		ctx = context.WithValue(ctx, ApiKeyID, s.APIKeyID)
 	}
+	if s.SecondFactor {
+		ctx = context.WithValue(ctx, SecondFactor, true)
+	}
 	if len(s.Scopes) > 0 {
 		ctx = context.WithValue(ctx, Scopes, strings.Join(s.Scopes, " "))
 	}
 	ctx = WithLocation(ctx, s.Location)
 	return WithRequestID(ctx, s.RequestID)
+}
+
+// SecondFactorPassed reports whether the context's session passed a second factor.
+func SecondFactorPassed(ctx context.Context) bool {
+	passed, _ := ctx.Value(SecondFactor).(bool)
+	return passed
 }
 
 func (s CallerSession) HasScope(scope string) bool {

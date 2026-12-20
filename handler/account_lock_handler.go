@@ -14,8 +14,8 @@ func init() {
 	RegisterErrorCode(user.ErrReasonTooLong, http.StatusBadRequest, "reason_too_long")
 }
 
-// AccountLockHandler serves the status table actions of user_account: lock,
-// unlock, expire and activate.
+// AccountLockHandler serves the administrator table actions of user_account:
+// lock, unlock, expire, activate and reset-2fa.
 type AccountLockHandler struct {
 	AbstractHandler
 	DB port.DatabaseRepository
@@ -23,15 +23,16 @@ type AccountLockHandler struct {
 
 type accountStatusAction func(users user.UserService, actorID, userID int, reason string) error
 
-// Routes mounts user_account/{lock,unlock,expire,activate} under prefix, each
+// Routes mounts user_account/{lock,unlock,expire,activate,reset-2fa} under prefix, each
 // gated by USER_ACCOUNT and its upper-cased name.
 func (h *AccountLockHandler) Routes(prefix string) map[string]func(http.ResponseWriter, *http.Request) {
 	routes := map[string]func(http.ResponseWriter, *http.Request){}
 	for name, apply := range map[string]accountStatusAction{
-		"lock":     user.UserService.LockAccount,
-		"unlock":   user.UserService.UnlockAccount,
-		"expire":   user.UserService.ExpireAccount,
-		"activate": user.UserService.ActivateAccount,
+		"lock":      user.UserService.LockAccount,
+		"unlock":    user.UserService.UnlockAccount,
+		"expire":    user.UserService.ExpireAccount,
+		"activate":  user.UserService.ActivateAccount,
+		"reset-2fa": user.UserService.Reset2FA,
 	} {
 		routes[TableActionPath(prefix, "user_account", name)] = WrapTableAction(
 			h.DB, h.UserService, "USER_ACCOUNT", strings.ToUpper(name), "user_account", h.serve(apply))

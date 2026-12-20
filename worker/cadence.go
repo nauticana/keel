@@ -21,7 +21,8 @@ const minutesPerDay = 24 * 60
 
 // Cadence is a calendar-aligned schedule: a weekday (Weekly) or a day of the
 // month (Monthly, clamped to the month's last day), at Minute past local
-// midnight in Location. The zero value is the interval cadence.
+// midnight in Location, read as WallClock.On does. The zero value is the
+// interval cadence.
 type Cadence struct {
 	Kind     CadenceKind
 	Day      int // time.Weekday for Weekly, 1..31 for Monthly
@@ -79,7 +80,7 @@ func (c Cadence) period() time.Duration {
 func (c Cadence) next(t time.Time) time.Time {
 	local := t.In(c.Location)
 	slot := func(year int, month time.Month, day int) time.Time {
-		return time.Date(year, month, day, c.Minute/60, c.Minute%60, 0, 0, c.Location)
+		return WallClock{Hour: c.Minute / 60, Minute: c.Minute % 60, Zone: c.Location}.On(year, month, day)
 	}
 	var next time.Time
 	if c.Kind == CadenceWeekly {

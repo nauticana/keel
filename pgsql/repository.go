@@ -200,6 +200,7 @@ func (r *RepositoryPgsql) BeginTx(ctx context.Context, queries map[string]string
 		Tx:          tx,
 		Queries:     rewriteQueries(queries),
 		IdGenerator: r.IdGenerator,
+		Changes:     r.Changes,
 	}, nil
 }
 

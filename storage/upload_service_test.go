@@ -49,6 +49,46 @@ func TestUploadServiceValidatesTypeAndSize(t *testing.T) {
 	}
 }
 
+type recordingScanner struct{ seen []byte }
+
+func (s *recordingScanner) Scan(_ context.Context, content []byte) error {
+	s.seen = content
+	return nil
+}
+
+func TestUploadServiceTransform(t *testing.T) {
+	mem := &memoryStorage{objects: map[string][]byte{}}
+	scanner := &recordingScanner{}
+	clean := append(append([]byte{}, pngHeader...), 9)
+	svc := &UploadService{Storage: mem, Scanner: scanner, MaxBytes: 64, ContentTypes: []string{"image/png"},
+		Transform: func(_ context.Context, mediaType string, _ []byte) ([]byte, error) {
+			if mediaType != "image/png" {
+				t.Errorf("media type = %q", mediaType)
+			}
+			return clean, nil
+		}}
+	ctx := context.Background()
+	if _, err := svc.Upload(ctx, "k/a.png", bytes.NewReader(append(append([]byte{}, pngHeader...), 1, 2, 3))); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(mem.objects["k/a.png"], clean) || !bytes.Equal(scanner.seen, clean) {
+		t.Fatal("the transformed bytes must be scanned and stored")
+	}
+
+	refused := errors.New("refused")
+	svc.Transform = func(context.Context, string, []byte) ([]byte, error) { return nil, refused }
+	if _, err := svc.Upload(ctx, "k/b.png", bytes.NewReader(pngHeader)); !errors.Is(err, refused) {
+		t.Fatalf("transform err = %v", err)
+	}
+	svc.Transform = func(context.Context, string, []byte) ([]byte, error) { return make([]byte, 65), nil }
+	if _, err := svc.Upload(ctx, "k/b.png", bytes.NewReader(pngHeader)); !errors.Is(err, ErrObjectTooLarge) {
+		t.Fatalf("grown output err = %v", err)
+	}
+	if _, stored := mem.objects["k/b.png"]; stored {
+		t.Fatal("a refused upload must store nothing")
+	}
+}
+
 func TestSanitizeFilename(t *testing.T) {
 	for in, want := range map[string]string{
 		"../../etc/passwd":    "passwd",

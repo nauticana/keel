@@ -37,7 +37,7 @@ func TestSweepDeletesExpiredRowsInBatches(t *testing.T) {
 	if repo.calls != 2 {
 		t.Fatalf("ran %d batches, want 2 (a short batch ends the policy)", repo.calls)
 	}
-	if sql := repo.queries["survey"]; !strings.Contains(sql, "WHERE (id) IN") || !strings.Contains(sql, "FROM survey WHERE created_at < ? LIMIT ?") {
+	if sql := repo.queries["survey#0"]; !strings.Contains(sql, "WHERE (id) IN") || !strings.Contains(sql, "FROM survey WHERE created_at < ? LIMIT ?") {
 		t.Fatalf("query = %s", sql)
 	}
 }
@@ -50,7 +50,6 @@ func TestSweepRefusesInvalidPolicies(t *testing.T) {
 		"zero window":         {Table: "survey", AgeColumn: "created_at"},
 		"negative batch":      {Table: "survey", AgeColumn: "created_at", Window: time.Hour, Batch: -1},
 		"injected identifier": {Table: "survey", AgeColumn: "created_at; drop", Window: time.Hour},
-		"second policy":       {Table: "survey", AgeColumn: "created_at", Window: time.Hour},
 	} {
 		repo := newRepo(time.Hour)
 		repo.tables["survey"].Columns = append(repo.tables["survey"].Columns, &model.TableColumn{ColumnName: "created_at; drop", DataType: model.DT_TIME})
@@ -85,5 +84,22 @@ func TestSweepReportsFailureAndContinues(t *testing.T) {
 	deleted, err := s.Sweep(context.Background())
 	if err == nil || !strings.Contains(err.Error(), "lead") || deleted["survey"] != 1 {
 		t.Fatalf("deleted=%v err=%v, want lead reported and survey swept", deleted, err)
+	}
+}
+
+func TestSweepKeepsHeldRowsAndAllowsSeveralPoliciesPerTable(t *testing.T) {
+	repo := newRepo(48*time.Hour, 3*time.Hour)
+	s := &Sweeper{DB: repo, Now: func() time.Time { return now }, Policies: []Policy{
+		{Table: "survey", AgeColumn: "created_at", Window: 24 * time.Hour, Hold: "kind = 'L'"},
+		{Table: "survey", AgeColumn: "created_at", Window: time.Hour, Hold: "kind <> 'L'"}}}
+	deleted, err := s.Sweep(context.Background())
+	if err != nil || deleted["survey"] != 2 {
+		t.Fatalf("deleted=%v err=%v, want both policies applied", deleted, err)
+	}
+	if sql := repo.queries["survey#0"]; !strings.Contains(sql, "WHERE created_at < ? AND NOT (kind = 'L') LIMIT ?") {
+		t.Fatalf("query = %s", sql)
+	}
+	if sql := repo.queries["survey#1"]; !strings.Contains(sql, "AND NOT (kind <> 'L')") {
+		t.Fatalf("query = %s", sql)
 	}
 }

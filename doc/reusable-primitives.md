@@ -150,7 +150,7 @@ for _, task := range due {           // due, err := sched.Due(ctx, "review_poll"
 }
 ```
 
-Calendar-aligned work enrolls with a cadence instead of an interval: `sched.ScheduleCalendar(ctx, partnerID, "weekly_report", worker.Weekly(time.Monday, 9*60, loc))` or `worker.Monthly(1, 0, loc)` (a day past the month's end runs on its last day). The slot is local time in a named zone; `Complete` sets the next run to the first slot after completion, so missed slots are not replayed. Re-enrolling with the same cadence keeps the pending slot; a changed cadence moves it. `Due` fails, without handing out, a schedule whose time zone no longer loads.
+Calendar-aligned work enrolls with a cadence instead of an interval: `sched.ScheduleCalendar(ctx, partnerID, "weekly_report", worker.Weekly(time.Monday, 9*60, loc))` or `worker.Monthly(1, 0, loc)` (a day past the month's end runs on its last day). The slot is local time in a named zone, read as `worker.WallClock{Hour, Minute, Zone}.On(year, month, day)` reads it: a time the zone skips when clocks go forward is the instant of the change, and a time it repeats when clocks go back is the first of the two; `Complete` sets the next run to the first slot after completion, so missed slots are not replayed. Re-enrolling with the same cadence keeps the pending slot; a changed cadence moves it. `Due` fails, without handing out, a schedule whose time zone no longer loads.
 
 `RunNow(ctx, partnerID, taskKind)` makes an enrolled tenant due at the store clock for an on-demand run, keeping its interval, cadence and failure backoff; it returns `worker.ErrNotScheduled` for a tenant that is not enrolled.
 
@@ -340,7 +340,7 @@ A vendor's `entitlement.Signer` (`NewSignerFromPEM`, RSA 2048 bits or more) sign
 
 ### `idempotency` — replay-safe mutating operations
 
-`port.IdempotencyLedger` records a key as in flight, completed with a non-nil opaque result, or unknown. `Begin` returns the prior entry so a replay hands back the stored result, a concurrent caller sees the claim, and an unknown outcome blocks retries until reconciled. A granted claim carries a fence that every later write must present. With a `Lease`, an in-flight claim not `Renew`ed within it is taken over under a new fence and the previous holder's ledger writes fail. The fence protects the ledger, not the side effect: takeover requires an idempotent target or provider fencing. `ReclaimUnknown` fences an unknown key; the stronger `port.ReconciliationLedger` can also fence an abandoned in-flight key after the caller establishes that normal execution is no longer authoritative. `PgsqlLedger` uses the database clock. `MemoryLedger` is process-local.
+`port.IdempotencyLedger` records a key as in flight, completed with a non-nil opaque result, or unknown. `Begin` returns the prior entry so a replay hands back the stored result, a concurrent caller sees the claim, and an unknown outcome blocks retries until reconciled. A granted claim carries a fence that every later write must present. With a `Lease`, an in-flight claim not `Renew`ed within it is taken over under a new fence and the previous holder's ledger writes fail. The fence protects the ledger, not the side effect: takeover requires an idempotent target or provider fencing. `ReclaimUnknown` fences an unknown key; the stronger `port.ReconciliationLedger` can also fence an abandoned in-flight key after the caller establishes that normal execution is no longer authoritative. `PgsqlLedger` uses the database clock; its `Purge(ctx, prefix, olderThan)` deletes completed keys that start with `prefix` and were last written more than `olderThan` ago, keeping in-flight and unknown keys. A purged key replays as new, so `olderThan` must exceed the time a replay can arrive; the prefix keeps one caller's purge away from keys of another (`notification:` for `LocalNotificationService.Ledger`). `MemoryLedger` is process-local.
 
 #### Inbound requests: `Idempotency-Key`
 
@@ -420,7 +420,7 @@ Services take a `clock.Clock` instead of calling `time.Now` / `time.After`, so t
 
 ### `handler.HeaderCarrier` — errors that carry response headers
 
-Any error in the chain implementing `ErrorHeaders() http.Header` has those headers written on the error response, so retry advice survives the status+message mapping.
+Any error in the chain implementing `ErrorHeaders() http.Header` has those headers written on the error response, so retry advice survives the status+message mapping. `WriteServiceError` writes them, so a handler that parses its own body keeps them as `JSON` handlers do.
 
 ```go
 return nil, handler.NewAPIError(http.StatusTooManyRequests, "rate limited").WithHeader("Retry-After", "30")

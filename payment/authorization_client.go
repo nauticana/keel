@@ -15,6 +15,16 @@ import (
 // capture it and charge the difference separately.
 var ErrIncrementNotSupported = errors.New("payment: incremental authorization not supported")
 
+// Capture refusals that a retry cannot change.
+var (
+	ErrAlreadyCaptured       = errors.New("payment: authorization already captured")
+	ErrAuthorizationReleased = errors.New("payment: authorization was cancelled or expired")
+)
+
+// findAuthorizationPage is how many of the customer's latest payments
+// FindAuthorization inspects.
+const findAuthorizationPage = "100"
+
 // AuthorizationResult is the outcome of placing or raising a hold.
 type AuthorizationResult struct {
 	ChargeResult
@@ -28,7 +38,14 @@ type AuthorizationResult struct {
 type AuthorizationClient interface {
 	// Authorize places an off-session hold; success is ChargeAuthorized.
 	Authorize(ctx context.Context, req ChargeRequest) (AuthorizationResult, error)
+	// FindAuthorization returns the payment Authorize created with
+	// idempotencyKey among the customer's latest payments, in its current
+	// state (ChargeSucceeded once captured, ChargeFailed once cancelled), so a
+	// hold whose answer was lost is not placed twice.
+	FindAuthorization(ctx context.Context, customerToken, idempotencyKey string) (AuthorizationResult, bool, error)
 	// Capture takes up to the authorized amount; the remainder is released.
+	// It returns ErrAlreadyCaptured or ErrAuthorizationReleased when the hold
+	// is no longer capturable.
 	Capture(ctx context.Context, paymentID string, amountMinor int64, idempotencyKey string) error
 	// IncrementAuthorization raises the hold to newAmountMinor, or returns
 	// ErrIncrementNotSupported. A declined raise leaves the previous hold.
@@ -45,6 +62,35 @@ func (c *StripeChargeClient) Authorize(ctx context.Context, req ChargeRequest) (
 	return authorizationResult(res, pi)
 }
 
+func (c *StripeChargeClient) FindAuthorization(ctx context.Context, customerToken, idempotencyKey string) (AuthorizationResult, bool, error) {
+	if customerToken == "" || idempotencyKey == "" {
+		return AuthorizationResult{}, false, fmt.Errorf("find authorization: customer and idempotency key are required")
+	}
+	if c == nil || c.Stripe == nil {
+		return AuthorizationResult{}, false, fmt.Errorf("find authorization: stripe client is required")
+	}
+	body, err := c.Stripe.Get(ctx, "/payment_intents", url.Values{"customer": {customerToken}, "limit": {findAuthorizationPage}, "expand[]": {"data.latest_charge"}})
+	if err != nil {
+		return AuthorizationResult{}, false, fmt.Errorf("find authorization: %w", err)
+	}
+	var page struct {
+		Data []stripePaymentIntent `json:"data"`
+	}
+	if err := json.Unmarshal(body, &page); err != nil {
+		return AuthorizationResult{}, false, fmt.Errorf("find authorization: parse payments: %w", err)
+	}
+	for i := range page.Data {
+		pi := &page.Data[i]
+		if pi.Metadata[reservedMetadataKey] != idempotencyKey {
+			continue
+		}
+		// A captured hold reads as succeeded, which Authorize itself never returns.
+		res, err := authorizationResult(intentResult(pi, pi.Status != "succeeded"), pi)
+		return res, err == nil, err
+	}
+	return AuthorizationResult{}, false, nil
+}
+
 func (c *StripeChargeClient) Capture(ctx context.Context, paymentID string, amountMinor int64, idempotencyKey string) error {
 	if amountMinor <= 0 || idempotencyKey == "" {
 		return fmt.Errorf("capture: positive amount and idempotency key are required")
@@ -54,6 +100,14 @@ func (c *StripeChargeClient) Capture(ctx context.Context, paymentID string, amou
 		return err
 	}
 	if !is2xx(status) {
+		if resp.Error != nil && resp.Error.PaymentIntent != nil {
+			switch resp.Error.PaymentIntent.Status {
+			case "succeeded":
+				return ErrAlreadyCaptured
+			case "canceled":
+				return ErrAuthorizationReleased
+			}
+		}
 		return stripeIntentError("capture", status, resp.Error)
 	}
 	if resp.Status != "succeeded" {

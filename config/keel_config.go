@@ -60,6 +60,7 @@ const (
 	api_key_max_per_partner       = "api_key_max_per_partner"
 	notify_new_device_signin      = "notify_new_device_signin"
 	stepup_new_device             = "stepup_new_device"
+	second_factor_all_methods     = "second_factor_all_methods"
 	max_sessions_per_user         = "max_sessions_per_user"
 	request_id_header             = "request_id_header"
 	nats_url                      = "nats_url"
@@ -158,6 +159,7 @@ const (
 	domain_challenge_attempts     = "domain_challenge_attempts"
 	idempotency_window            = "idempotency_window"
 	websocket_ticket_ttl          = "websocket_ticket_ttl"
+	upload_read_timeout           = "upload_read_timeout"
 	signin_handoff_ttl            = "signin_handoff_ttl"
 	sso_max_document_size         = "sso_max_document_size"
 	sso_metadata_max_stale        = "sso_metadata_max_stale"
@@ -226,6 +228,7 @@ type KeelConfig struct {
 	APIKeyMaxPerPartner         int           // api_key_max_per_partner       20                 Usable API keys a partner may hold; 0 is unbounded
 	NotifyNewDeviceSignin       bool          // notify_new_device_signin      true               Notify the user of a sign-in from a device not seen before
 	StepUpNewDevice             bool          // stepup_new_device             false              A user without 2FA confirms a new-device sign-in with an emailed code
+	SecondFactorAllMethods      bool          // second_factor_all_methods     false              A user with 2FA passes the second step after a one-time-code or social sign-in too
 	MaxSessionsPerUser          int           // max_sessions_per_user         0                  Live sign-in sessions a user may hold, the oldest ending first; 0 is unbounded
 	TrustedProxyCIDR            string        // trusted_proxy_cidr            ""                 CSV of CIDRs whose forwarded-for headers are honored
 	RequestIDHeader             string        // request_id_header             X-Request-Id       Correlation-id header, adopted from trusted proxies and set on every response; empty disables it
@@ -331,6 +334,7 @@ type KeelConfig struct {
 	DomainVerificationLabel     string        // domain_verification_label     domain-verification  DNS TXT value prefix and HTTP file name of domain challenges
 	IdempotencyWindow           time.Duration // idempotency_window            86400              How long a response is replayed to a request repeating its Idempotency-Key (3600-604800)
 	WebSocketTicketTTL          time.Duration // websocket_ticket_ttl          30                 Validity of a single-use WebSocket connection ticket (5-300)
+	UploadReadTimeout           time.Duration // upload_read_timeout           60                 Time allowed to read the body of a StorageHandler upload (1-3600)
 	SigninHandoffTTL            time.Duration // signin_handoff_ttl            300                Validity of a single-use sign-in handoff or test-launch code
 	SSOMaxDocumentSize          int64         // sso_max_document_size         1048576            Largest identity provider document read: callback body, SAML response or metadata (bytes)
 	SSOMetadataMaxStale         time.Duration // sso_metadata_max_stale        86400              How long cached identity provider discovery serves while the issuer is unreachable
@@ -392,6 +396,7 @@ func (c *KeelConfig) Apply(m ConfigRows) error {
 	c.APIKeyMaxPerPartner = c.Int(m, api_key_max_per_partner)
 	c.NotifyNewDeviceSignin = c.Bool(m, notify_new_device_signin)
 	c.StepUpNewDevice = c.Bool(m, stepup_new_device)
+	c.SecondFactorAllMethods = c.Bool(m, second_factor_all_methods)
 	c.MaxSessionsPerUser = c.Int(m, max_sessions_per_user)
 	c.RequestIDHeader = c.String(m, request_id_header)
 	c.NatsURL = c.String(m, nats_url)
@@ -495,6 +500,7 @@ func (c *KeelConfig) Apply(m ConfigRows) error {
 	c.DomainVerificationLabel = c.String(m, domain_verification_label)
 	c.IdempotencyWindow = c.boundedDuration(m, idempotency_window, 24*time.Hour, time.Hour, 7*24*time.Hour)
 	c.WebSocketTicketTTL = c.boundedDuration(m, websocket_ticket_ttl, 30*time.Second, 5*time.Second, 5*time.Minute)
+	c.UploadReadTimeout = c.boundedDuration(m, upload_read_timeout, time.Minute, time.Second, time.Hour)
 	c.SigninHandoffTTL = c.Duration(m, signin_handoff_ttl)
 	c.SSOMaxDocumentSize = c.Int64(m, sso_max_document_size)
 	c.SSOMetadataMaxStale = c.Duration(m, sso_metadata_max_stale)

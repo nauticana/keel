@@ -28,21 +28,20 @@ func (s *Sweeper) prepare(ctx context.Context) error {
 	}
 	s.once.Do(func() {
 		queries := make(map[string]string, len(s.Policies))
-		for _, p := range s.Policies {
+		for i, p := range s.Policies {
 			sql, err := p.query(s.DB)
-			if err == nil && queries[p.Table] != "" {
-				err = fmt.Errorf("%w: %s has more than one policy", ErrPolicy, p.Table)
-			}
 			if err != nil {
 				s.initErr = err
 				return
 			}
-			queries[p.Table] = sql
+			queries[queryName(i, p)] = sql
 		}
 		s.qs = s.DB.GetQueryService(ctx, queries)
 	})
 	return s.initErr
 }
+
+func queryName(i int, p Policy) string { return fmt.Sprintf("%s#%d", p.Table, i) }
 
 // Sweep deletes every expired row in batches and returns the count per table,
 // with the joined errors of the policies it could not finish.
@@ -56,13 +55,13 @@ func (s *Sweeper) Sweep(ctx context.Context) (map[string]int, error) {
 	}
 	deleted := make(map[string]int, len(s.Policies))
 	var errs []error
-	for _, p := range s.Policies {
+	for i, p := range s.Policies {
 		cutoff, batch := now().UTC().Add(-p.Window), p.batch()
 		for {
 			if err := ctx.Err(); err != nil {
 				return deleted, errors.Join(append(errs, err)...)
 			}
-			res, err := s.qs.Query(ctx, p.Table, cutoff, batch)
+			res, err := s.qs.Query(ctx, queryName(i, p), cutoff, batch)
 			if err != nil {
 				errs = append(errs, fmt.Errorf("retention %s: %w", p.Table, err))
 				break

@@ -198,3 +198,37 @@ func TestStripeDeclineReason(t *testing.T) {
 		}
 	}
 }
+
+func TestFindAuthorization_MatchesIdempotencyKey(t *testing.T) {
+	c, _ := stripeRoutes(t, map[string]route{"GET /payment_intents": {200, `{"data":[
+		{"id":"pi_other","status":"requires_capture","metadata":{"idempotency_key":"ride-2"}},
+		{"id":"pi_1","status":"requires_capture","amount_capturable":1150,"metadata":{"idempotency_key":"ride-1"}},
+		{"id":"pi_done","status":"succeeded","metadata":{"idempotency_key":"ride-3"}},
+		{"id":"pi_gone","status":"canceled","metadata":{"idempotency_key":"ride-4"}}]}`}})
+	for key, want := range map[string]ChargeStatus{"ride-1": ChargeAuthorized, "ride-3": ChargeSucceeded, "ride-4": ChargeFailed} {
+		res, found, err := c.FindAuthorization(context.Background(), "cus_1", key)
+		if err != nil || !found || res.Status != want {
+			t.Fatalf("%s: result = %+v, found = %v, err = %v", key, res, found, err)
+		}
+	}
+	res, _, _ := c.FindAuthorization(context.Background(), "cus_1", "ride-1")
+	if res.ProviderChargeID != "pi_1" || res.AmountAuthorizedMinor != 1150 {
+		t.Fatalf("result = %+v", res)
+	}
+	if _, found, err := c.FindAuthorization(context.Background(), "cus_1", "ride-9"); err != nil || found {
+		t.Fatalf("found = %v, err = %v", found, err)
+	}
+	if _, _, err := c.FindAuthorization(context.Background(), "", "ride-1"); err == nil {
+		t.Fatal("blank customer accepted")
+	}
+}
+
+func TestCapture_TypedRefusals(t *testing.T) {
+	for status, want := range map[string]error{"succeeded": ErrAlreadyCaptured, "canceled": ErrAuthorizationReleased} {
+		c, _ := stripeRoutes(t, map[string]route{"POST /payment_intents/pi_1/capture": {400,
+			`{"error":{"code":"payment_intent_unexpected_state","payment_intent":{"id":"pi_1","status":"` + status + `"}}}`}})
+		if err := c.Capture(context.Background(), "pi_1", 100, "k"); !errors.Is(err, want) {
+			t.Fatalf("%s: err = %v, want %v", status, err, want)
+		}
+	}
+}

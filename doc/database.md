@@ -419,6 +419,7 @@ erDiagram
         VARCHAR constant_id PK,FK
         VARCHAR value PK
         VARCHAR caption
+        SMALLINT display_order
     }
     constant_lookup {
         VARCHAR constant_id PK,FK
@@ -522,6 +523,7 @@ erDiagram
         TIMESTAMP expires_at
         TIMESTAMP session_started_at
         CHAR sign_in_method
+        TIMESTAMP second_factor_at
         TIMESTAMP revoked_at
         TIMESTAMP created_at
     }
@@ -590,6 +592,7 @@ erDiagram
         BOOLEAN twofa_enabled
         CHAR twofa_method
         VARCHAR twofa_secret
+        VARCHAR twofa_pending_secret
         TEXT twofa_backup_codes
         TIMESTAMP twofa_enabled_at
         BIGINT twofa_last_step
@@ -635,6 +638,7 @@ erDiagram
         VARCHAR caption
         BOOLEAN partner_scoped
         BOOLEAN is_global
+        BOOLEAN requires_second_factor
     }
     authorization_role_permission {
         VARCHAR role_id PK,FK
@@ -1188,6 +1192,7 @@ erDiagram
         SMALLINT expiry_month
         SMALLINT expiry_year
         CHAR currency FK "nullable"
+        VARCHAR provider_fingerprint "nullable"
         BOOLEAN is_default
         TIMESTAMP created_at
     }

@@ -54,12 +54,19 @@ type memStore struct {
 	rollbacks   int
 	nextID      int64
 	devices     map[string]map[int]bool // device_token: token → user → is_active
+	twofa       map[int]*twofaRow
+}
+
+// twofaRow is the 2FA part of a user_account row.
+type twofaRow struct {
+	secret, pending, codes string
+	lastStep               int64
 }
 
 func newMemStore(userIDs ...int) *memStore {
 	m := &memStore{users: map[int]bool{}, cutoffs: map[int]time.Time{}, holds: map[int]bool{}, deleted: map[int]bool{}, failQuery: map[string]error{},
 		accounts: map[int]*account{}, links: map[string]int{}, grants: map[string]string{}, members: map[[2]int64]bool{}, tokens: map[string]*refreshRow{}, policies: map[int64]map[string]int{}, networks: map[int64][]string{},
-		roles: map[int]map[string]bool{}, devices: map[string]map[int]bool{}, scoped: map[string]bool{}, changeLog: &fakeChangeLog{}}
+		twofa: map[int]*twofaRow{}, roles: map[int]map[string]bool{}, devices: map[string]map[int]bool{}, scoped: map[string]bool{}, changeLog: &fakeChangeLog{}}
 	for _, id := range userIDs {
 		m.users[id] = true
 	}
@@ -77,6 +84,8 @@ type refreshRow struct {
 	agent   any
 	ip      any
 	device  any
+	// second_factor_at as unix seconds
+	secondFactor any
 }
 
 // now is the store clock; tests move it with clock.
@@ -173,7 +182,7 @@ func (m *memStore) Query(_ context.Context, name string, args ...any) (*model.Qu
 	case qListPartners:
 		out.Rows = m.partners[args[0].(int)]
 	case qInsertRefreshToken:
-		row := &refreshRow{user: args[0].(int), started: m.now(), created: m.now(), session: args[6].(int64), agent: args[7], ip: args[8], device: args[9]}
+		row := &refreshRow{user: args[0].(int), started: m.now(), created: m.now(), session: args[6].(int64), agent: args[7], ip: args[8], device: args[9], secondFactor: args[10]}
 		if started, ok := args[3].(time.Time); ok {
 			row.started = started
 		}
@@ -256,7 +265,7 @@ func (m *memStore) Query(_ context.Context, name string, args ...any) (*model.Qu
 				method = t.method
 			}
 			age := int64(m.now().Sub(t.started) / time.Second)
-			out.Rows = [][]any{{int64(t.user), "F", "L", "", status, false, partner, nil, nil, t.started, method, age, t.maxAge, t.session, t.device}}
+			out.Rows = [][]any{{int64(t.user), "F", "L", "", status, false, partner, nil, nil, t.started, method, age, t.maxAge, t.session, t.device, t.secondFactor}}
 		}
 	case qEndMembership:
 		k := [2]int64{int64(args[0].(int)), args[1].(int64)}
@@ -394,6 +403,48 @@ func (m *memStore) Query(_ context.Context, name string, args ...any) (*model.Qu
 		m.cutoffs[args[2].(int)] = time.Now()
 	case qAddUserActivity:
 		m.history = append(m.history, args)
+	case qGet2FASecret:
+		if f := m.twofa[args[0].(int)]; f != nil {
+			out.Rows = [][]any{{f.secret, f.secret != "", f.codes, "u@example.com", UserStatusActive, int32(0), nil, f.lastStep, f.pending}}
+		}
+	case qSet2FAPending:
+		m.twofa[args[1].(int)].pending = args[0].(string)
+	case qActivate2FA:
+		if f := m.twofa[args[2].(int)]; f.pending == args[3] {
+			f.secret, f.pending, f.codes, f.lastStep = f.pending, "", args[0].(string), args[1].(int64)
+			out.Rows = [][]any{{args[2]}}
+		}
+	case qSet2FALastStep:
+		if f := m.twofa[args[1].(int)]; f.lastStep < args[0].(int64) {
+			f.lastStep = args[0].(int64)
+			out.Rows = [][]any{{args[1]}}
+		}
+	case qConsumeBackupCode:
+		// As the database: rows come back only from a RETURNING statement.
+		if f := m.twofa[args[2].(int)]; f.codes == args[3] {
+			f.codes = args[1].(string)
+			if strings.Contains(LocalUserQueries[name], "RETURNING") {
+				out.Rows = [][]any{{args[2]}}
+			}
+		}
+	case qDisable2FA:
+		if f := m.twofa[args[0].(int)]; f != nil {
+			*f = twofaRow{}
+			out.Rows = [][]any{{UserStatusActive}}
+		}
+	case qRevokeOtherSessions:
+		for _, t := range m.tokens {
+			if t.user == args[0].(int) && t.session != args[1].(int64) {
+				t.revoked = true
+			}
+		}
+	case qMarkSecondFactor:
+		for _, t := range m.tokens {
+			if t.user == args[0].(int) && t.session == args[1].(int64) && !t.revoked {
+				t.secondFactor = m.now().Unix()
+				out.Rows = [][]any{{t.secondFactor}}
+			}
+		}
 	case qSetAccountStatus:
 		if a := m.accounts[args[2].(int)]; a != nil && (a.status == args[3] || a.status == args[4]) {
 			a.status = args[0].(string)

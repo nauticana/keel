@@ -40,6 +40,8 @@ const (
 	// UserID is the user_account.id (int64) of a validated JWT session, set by
 	// HttpBackend.SSOMiddleware.
 	UserID ContextKey = "userID"
+	// SecondFactor is true when that session passed a second factor.
+	SecondFactor ContextKey = "secondFactor"
 	// ConsentRoute is keel's consent surface. Declared here rather than in
 	// handler so the route mount and the SSO partner gate cannot drift apart
 	// (service cannot import handler).
