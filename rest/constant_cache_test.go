@@ -2,23 +2,25 @@ package rest
 
 import (
 	"context"
-	"slices"
+	"encoding/json"
 	"strings"
 	"testing"
 )
 
 func TestGetConstantCacheKeepsDisplayOrder(t *testing.T) {
-	captions, order, err := (&RestService{qs: fakeConstantQuery{}}).GetConstantCache(context.Background())
+	constants, err := (&RestService{qs: fakeConstantQuery{}}).GetConstantCache(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if captions["size"]["M"] != "Medium" || captions["empty"] == nil {
-		t.Fatalf("captions = %v", captions)
+	got, err := json.Marshal(constants)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if !slices.Equal(order["size"], []string{"S", "M", "L"}) {
-		t.Fatalf("order = %v", order["size"])
+	want := `{"empty":[],"size":[{"value":"S","caption":"Small"},{"value":"M","caption":"Medium"},{"value":"L","caption":"Large"}]}`
+	if string(got) != want {
+		t.Fatalf("constants = %s", got)
 	}
-	if !strings.HasSuffix(restQueries[qConstantValue], "ORDER BY constant_id, display_order, value") {
+	if !strings.HasSuffix(restQueries[qConstantValue], "ORDER BY constant_id, display_order, caption, value") {
 		t.Fatalf("query = %s", restQueries[qConstantValue])
 	}
 }

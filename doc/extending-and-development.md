@@ -455,7 +455,7 @@ the relevant `port/` interface file (protocol-level constant).
 for domain enumerations that the **UI** has to render — order status,
 payout provider code, payment method type, country code. Sail reads these
 through `GetClientCache` and auto-renders dropdowns; the Go side reads them
-through `RestService.GetConstantCache`. `constant_value.display_order` (default 0, ties by value) orders a constant's values; the client cache carries the ordered values as `ConstantOrder` beside the captions in `ConstantCache`. Always add a `constant_header` row
+through `RestService.GetConstantCache`. `constant_value.display_order` (default 0, ties by caption, then value) orders a constant's values; the client cache carries them as `Constants`, an ordered `{value, caption}` list per constant. Always add a `constant_header` row
 + `constant_value` rows + a `constant_lookup` row pointing the column at
 the header — never hardcode the dropdown options in TypeScript.
 

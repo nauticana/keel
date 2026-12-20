@@ -9,6 +9,16 @@
  },
  "migrations": [
   {
+   "version": "v1.3.28",
+   "title": "Ordered constants in the client cache and typed change records",
+   "tags": [
+    "additive",
+    "breaking"
+   ],
+   "summary": "The client cache sends constants once, as an ordered `Constants` member that replaces `ConstantCache` and `ConstantOrder`; values with equal `display_order` list by caption. `data.ChangeRecorder.RecordChange` records a change the caller builds in Go.",
+   "body_markdown": "### Breaking: constants in the client cache\n\n| Old | New |\n|---|---|\n| `ConstantCache`: `{constant_id: {value: caption}}` | `Constants`: `{constant_id: [{\"value\", \"caption\"}, …]}` |\n| `ConstantOrder`: `{constant_id: [value, …]}` | the order of the `Constants` list |\n| `RestService.GetConstantCache` returns `(map[string]map[string]string, map[string][]string, error)` | returns `(map[string][]model.ConstantEntry, error)` |\n\nA constant with no values is an empty list. A client reads captions and order from the one list.\n\n### Constant order\n\nValues order by `display_order`, then caption, then value (was `display_order`, then value). Constants with distinct `display_order` values are unaffected.\n\n### Additive: `ChangeRecorder.RecordChange`\n\n`data.ChangeRecorder.RecordChange(ctx, tx, change model.TableChangeLog)` records a change whose images the statement cannot return, such as a delete's old row. Like `Record`, it skips a table that does not log changes, writes through the transaction's change log when `tx` is a `port.TxChangeLog`, and fails when a logged table has no change log. A zero `CreatedBy` takes the context's user id and an empty `RequestID` the context's request id.\n\nNo schema or seed changes."
+  },
+  {
    "version": "v1.3.27",
    "title": "Dependency upgrades",
    "tags": [

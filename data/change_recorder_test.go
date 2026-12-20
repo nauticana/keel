@@ -4,6 +4,7 @@ import (
 	"context"
 	"testing"
 
+	"github.com/nauticana/keel/common"
 	"github.com/nauticana/keel/model"
 	"github.com/nauticana/keel/port"
 )
@@ -62,7 +63,24 @@ func TestChangeRecorder(t *testing.T) {
 	if err := recorder.Record(ctx, nil, "unlogged", model.ChangeInsert, 3, 9, nil); err != nil || len(pool.changes) != 1 {
 		t.Fatalf("an unlogged table records nothing: %v", err)
 	}
+	ctx = common.WithRequestID(context.WithValue(ctx, common.UserID, int64(5)), "req-1")
+	typed := model.TableChangeLog{TableName: "logged", RecordKey: "8", Action: model.ChangeDelete, OldData: map[string]any{"id": 8}}
+	if err := recorder.RecordChange(ctx, changeTx{bound: bound}, typed); err != nil || len(bound.changes) != 2 {
+		t.Fatalf("a typed change is recorded in the transaction: %v, %d", err, len(bound.changes))
+	}
+	if c := bound.changes[1]; c.CreatedBy != 5 || c.RequestID != "req-1" || c.OldData["id"] != 8 {
+		t.Fatalf("actor and request id default from the context: %+v", c)
+	}
+	typed.CreatedBy, typed.RequestID = 9, "own"
+	if err := recorder.RecordChange(ctx, nil, typed); err != nil || pool.changes[1].CreatedBy != 9 || pool.changes[1].RequestID != "own" {
+		t.Fatalf("an explicit actor and request id are kept: %v", err)
+	}
+	typed.TableName = "unlogged"
+	if err := recorder.RecordChange(ctx, nil, typed); err != nil || len(pool.changes) != 2 {
+		t.Fatalf("an unlogged table records nothing: %v", err)
+	}
 	for name, err := range map[string]error{
+		"no typed log":  ChangeRecorder{DB: changeRepo{}}.RecordChange(ctx, nil, model.TableChangeLog{TableName: "logged"}),
 		"no change log": ChangeRecorder{DB: changeRepo{}}.Record(ctx, nil, "logged", model.ChangeInsert, 3, 9, update),
 		"wrong shape":   recorder.Record(ctx, nil, "logged", model.ChangeInsert, 3, 9, []any{"7"}),
 		"bad image":     recorder.Record(ctx, nil, "logged", model.ChangeInsert, 3, 9, []any{"7", "{"}),
